@@ -79,7 +79,9 @@ _VOWELS = "aeiou"
 def default_state_dir() -> Path:
     env = os.environ.get("MCP_CANARY_STATE")
     # Client configs don't expand `~` in env values, so expand it here.
-    return Path(env).expanduser() if env else Path.home() / ".mcp-instructions-canary"
+    if not env:
+        return Path.home() / ".mcp-instructions-canary"
+    return Path(env).expanduser().resolve()
 
 
 def make_word(used: set[str]) -> str:
@@ -259,16 +261,27 @@ def _fmt(ps: list[int]) -> str:
 
 def traffic_summary(run: Path) -> list[str]:
     log = run / "traffic.jsonl"
-    if not log.exists():
-        return ["No traffic logged: the client never started this run's server."]
+    nothing = [
+        (
+            f"No traffic logged in {run}: the client didn't start this run's server, "
+            "the server uses another state folder (MCP_CANARY_STATE), or it couldn't "
+            "write the log (see the client's MCP log)."
+        )
+    ]
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return nothing
     rows: dict[tuple[str, str, str], int] = {}
-    for line in log.read_text().splitlines():
+    for line in text.splitlines():
         try:
             r = json.loads(line)
         except ValueError:
             continue
         k = (r.get("method", "?"), r.get("protocol") or "-", r.get("client") or "-")
         rows[k] = rows.get(k, 0) + 1
+    if not rows:
+        return nothing
     return [f"{m}  protocol {p}  client {c}  ({n}x)" for (m, p, c), n in rows.items()]
 
 
@@ -410,7 +423,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="canary.py", description=__doc__.splitlines()[0])
     ap.add_argument(
         "--state",
-        type=lambda s: Path(s).expanduser(),
+        type=lambda s: Path(s).expanduser().resolve(),
         default=default_state_dir(),
         help="folder for runs and answer keys "
         "(default: $MCP_CANARY_STATE, else ~/.mcp-instructions-canary)",
@@ -449,11 +462,14 @@ def main(argv: list[str] | None = None) -> None:
         if a.answer:
             try:
                 answer = read_answer(a.answer.read_bytes())
-            except OSError as e:
+            except (OSError, UnicodeDecodeError) as e:
                 sys.exit(f"Can't read the answer file: {e}")
         else:
             answer = sys.stdin.read()
-        (run / "answer.txt").write_text(answer)
+        try:  # a copy for the record; grading doesn't depend on it
+            (run / "answer.txt").write_text(answer, encoding="utf-8", errors="replace")
+        except OSError as e:
+            print(f"canary: can't save the answer to {run}: {e}", file=sys.stderr)
         print(grade(answer, key, run))
     elif a.cmd == "show":
         key, _ = current_run(a.state, create=False)

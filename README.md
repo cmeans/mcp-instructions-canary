@@ -82,7 +82,7 @@ canimcp instructions.delivered: partial
 - **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above).
 - **Tool description** reads the long tool's description the same way. "Not seen" can mean the client loads descriptions on demand rather than cuts them.
 - **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.
-- **No traffic logged** means the client never started this run's server: check the path and restart the client.
+- **No traffic logged** means this run's server logged nothing: the client didn't start it (check the path and restart the client), it uses another state folder (`MCP_CANARY_STATE`), or it couldn't write the log (see the client's MCP log).
 
 The last line is the status for [canimcp](https://github.com/blues/canimcp)'s `instructions.delivered` row: `yes`, `partial` with the limit, `no`, or `unknown`.
 

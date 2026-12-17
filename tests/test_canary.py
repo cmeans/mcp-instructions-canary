@@ -212,3 +212,33 @@ def test_grade_exits_cleanly_on_a_missing_answer_or_run(
     (tmp_path / "current").write_text("gone")
     with pytest.raises(SystemExit, match="current run's key is missing"):
         canary.main(["--state", str(tmp_path), "grade", str(tmp_path / "nope.txt")])
+
+
+def test_an_empty_or_unreadable_log_reads_as_no_traffic(tmp_path: Path) -> None:
+    (tmp_path / "traffic.jsonl").write_text("")
+    assert "No traffic logged" in canary.traffic_summary(tmp_path)[0]
+    (tmp_path / "traffic.jsonl").unlink()
+    (tmp_path / "traffic.jsonl").mkdir()
+    assert "No traffic logged" in canary.traffic_summary(tmp_path)[0]
+
+
+def test_grade_still_grades_when_it_cant_save_the_answer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    canary.main(["--state", str(tmp_path), "new"])
+    run = tmp_path / "runs" / (tmp_path / "current").read_text()
+    (run / "answer.txt").mkdir()  # can't be written as a file
+    answer = tmp_path / "a.txt"
+    answer.write_text("nothing \u2192 here", encoding="utf-8")
+    canary.main(["--state", str(tmp_path), "grade", str(answer)])
+    out, err = capsys.readouterr()
+    assert "canimcp instructions.delivered:" in out
+    assert "can't save the answer" in err
+
+
+def test_grade_exits_cleanly_on_truncated_utf16(tmp_path: Path) -> None:
+    canary.main(["--state", str(tmp_path), "new"])
+    answer = tmp_path / "a.txt"
+    answer.write_bytes(b"\xff\xfeM\x00a")
+    with pytest.raises(SystemExit, match="Can't read the answer file"):
+        canary.main(["--state", str(tmp_path), "grade", str(answer)])
