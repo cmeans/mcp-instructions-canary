@@ -7,8 +7,9 @@ name: PR Label Automation
 # NOTE: on-unlabel reads the CI workflow by file name (ci.yml). If it is ever
 # renamed, update it here and the workflow name in pr-labels-ci.yml.
 #
-# Fork PRs get a read-only token on pull_request events, so these jobs can't
-# label a fork's PR; pr-labels-ci.yml still labels it when CI completes.
+# Fork PRs get a read-only token on pull_request events, so every job here
+# skips them rather than fail. pr-labels-ci.yml moves a fork's PR only once a
+# maintainer has added Awaiting CI by hand.
 on:
   pull_request:
     branches: [main]
@@ -22,7 +23,9 @@ jobs:
   # Removes stale QA/workflow labels. Keeps Dev Active if present (coexists
   # with Awaiting CI: dev is still working, CI runs but won't promote).
   on-push:
-    if: github.event.action == 'opened' || github.event.action == 'synchronize'
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action == 'opened' || github.event.action == 'synchronize')
     runs-on: ubuntu-latest
     steps:
       - name: Reset labels on new push
@@ -65,12 +68,13 @@ jobs:
           fi
 
   # When Dev Active is removed by hand, check the head commit's CI run.
-  # Passed: promote straight to Ready for QA. Failed: CI Failed. Still running
-  # (or none yet): Awaiting CI, and pr-labels-ci.yml settles it when CI
-  # completes. Nothing changes if Dev Active was added back meanwhile.
+  # Passed: promote straight to Ready for QA. Failed: CI Failed. Anything else:
+  # Awaiting CI (see the last case below). Nothing changes if the head
+  # moved or Dev Active was added back meanwhile.
   on-unlabel:
     if: >-
-      github.event.action == 'unlabeled'
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.action == 'unlabeled'
       && github.event.label.name == 'Dev Active'
     runs-on: ubuntu-latest
     permissions:
@@ -84,6 +88,14 @@ jobs:
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          # A push since this event moved the head: on-push has reset the
+          # labels, and the new commit's CI run settles them.
+          CUR_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
+          if [ "$CUR_SHA" != "$HEAD_SHA" ]; then
+            echo "Head moved to $CUR_SHA — leaving the labels to its CI run"
+            exit 0
+          fi
+
           LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name')
           if echo "$LABELS" | grep -qx "Dev Active"; then
             echo "Dev Active is back — nothing to do"
@@ -112,7 +124,8 @@ jobs:
               has "CI Failed" || gh pr edit "$PR" --repo "$REPO" --add-label "CI Failed"
               ;;
             *)
-              # Running, not started, or canceled: wait for pr-labels-ci.yml.
+              # Running or not started: pr-labels-ci.yml settles it when CI
+              # completes. Canceled or timed out: it stays until CI is re-run.
               has "Awaiting CI" || gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
               ;;
           esac
@@ -121,7 +134,8 @@ jobs:
   # Only runs for labels that have cleanup rules.
   on-label:
     if: >-
-      github.event.action == 'labeled'
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.action == 'labeled'
       && contains(fromJSON('["Ready for QA","QA Active","Dev Active","Ready for QA Signoff","QA Failed","QA Approved"]'), github.event.label.name)
     runs-on: ubuntu-latest
     steps:

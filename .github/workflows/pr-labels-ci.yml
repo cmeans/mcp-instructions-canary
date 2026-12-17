@@ -28,14 +28,15 @@ permissions: {}
 jobs:
   # CI passed: Awaiting CI -> Ready for QA. CI failed: Awaiting CI -> CI Failed.
   # Skips a PR with Dev Active (dev isn't done; on-unlabel in pr-labels.yml
-  # takes over). A canceled or skipped run changes nothing.
+  # takes over). A canceled, timed-out or approval-waiting run changes nothing:
+  # the PR stays at Awaiting CI until CI is re-run.
   on-ci-complete:
     if: >-
       github.event_name == 'workflow_run'
       && github.event.workflow_run.event == 'pull_request'
       && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
-    # The matrix finishes as one run, but a re-run can overlap a new push's run.
+    # Two completions for the same commit (a re-run) are handled one at a time.
     concurrency:
       group: pr-labels-ci-${{ github.event.workflow_run.head_sha }}
       cancel-in-progress: false
