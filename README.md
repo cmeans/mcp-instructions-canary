@@ -29,14 +29,24 @@ Run `new` again for each test: a model that has seen one run's words in a conver
 
 The command is the same everywhere: `uv run /full/path/to/canary.py serve`. Use the full path, since a client may start the server from any folder.
 
-**Claude Code:** for a clean measurement, run it with only this server, and without the tools that could read the answer key:
+**Claude Code:** for a clean measurement, run it with only this server and with no built-in tools, so nothing can read the answer key:
 
 ```sh
 claude --strict-mcp-config --mcp-config '{"mcpServers": {"canary": {"command": "uv", "args": ["run", "/full/path/to/canary.py", "serve"]}}}' \
-  --disallowedTools "Bash,Read,Glob,Grep,Edit,Write,WebFetch,WebSearch,Agent"
+  --tools ""
 ```
 
-Any client that can read local files can find the key in `~/.mcp-instructions-canary`. Where you can't turn its file tools off, point `MCP_CANARY_STATE` at a folder the client can't reach, for `new`, `serve` and `grade` alike.
+`--tools ""` turns off every built-in tool and keeps the canary's own. It also turns off tool search, so Claude Code loads the canary's tool descriptions up front and the tool description gets measured too.
+
+Any client that can read local files can find the key in `~/.mcp-instructions-canary`. Where you can't turn its file tools off, point `MCP_CANARY_STATE` at a folder the client can't reach, for `new`, `serve` and `grade` alike. Set it in your shell for `new` and `grade`, and in the server's entry for `serve`, since a client that starts the server may not pass your shell's variables on:
+
+```json
+"canary": {
+  "command": "uv",
+  "args": ["run", "/full/path/to/canary.py", "serve"],
+  "env": {"MCP_CANARY_STATE": "/full/path/to/canary-state"}
+}
+```
 
 **Clients with an `mcpServers` JSON config** (Claude Desktop, Cursor, Windsurf and many others):
 
@@ -69,7 +79,7 @@ canimcp instructions.delivered: partial
 ```
 
 - **Instructions** gives the window the cut falls in, `every marker word reached the model` (nothing cut, up to 33,000 characters), or `no marker word reached the model` (so fewer than 150 characters, if any).
-- **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients, Claude Code among them, load a tool's description only when the model asks for it.
+- **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above).
 - **Tool description** reads the long tool's description the same way. "Not seen" can mean the client loads descriptions on demand rather than cuts them.
 - **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.
 - **No traffic logged** means the client never started this run's server: check the path and restart the client.
@@ -78,9 +88,10 @@ The last line is the status for [canimcp](https://github.com/blues/canimcp)'s `i
 
 ## Results so far
 
-| Client | Version | Protocol | Instructions delivered | Source |
-|---|---|---|---|---|
-| Claude Code | 2.1.349 | 2026-07-28 (`server/discover`) | first 4,096 characters, then `… [truncated]` | [cmeans/mcp-synology#965](https://github.com/cmeans/mcp-synology/issues/965) |
+| Client | Version | Protocol | Instructions delivered | Tool description delivered | Source |
+|---|---|---|---|---|---|
+| Claude Code | 2.1.349 | 2026-07-28 (`server/discover`) | first 4,096 characters, then `… [truncated]` | not measured | [cmeans/mcp-synology#965](https://github.com/cmeans/mcp-synology/issues/965) |
+| Claude Code | 2.1.352 | 2026-07-28 (`server/discover`) | first 4,096 to 4,119 characters | first 4,096 to 4,119 characters (with `--tools ""`) | this canary |
 
 Measured another client? Open an issue with the client and its version, the platform, the `grade` output and the model's answer.
 
