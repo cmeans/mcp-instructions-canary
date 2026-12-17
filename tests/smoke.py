@@ -28,18 +28,30 @@ MESSAGES = [
 
 with tempfile.TemporaryDirectory() as state:
     env = {**os.environ, "MCP_CANARY_STATE": state}
-    out = subprocess.run(
+    proc = subprocess.Popen(
         ["uv", "run", "-q", str(ROOT / "canary.py"), "serve"],
-        input="".join(json.dumps(m) + "\n" for m in MESSAGES),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         text=True,
         env=env,
-        timeout=120,
-        check=True,
-    ).stdout
-    replies = {
-        r["id"]: r["result"] for r in map(json.loads, out.splitlines()) if "id" in r
-    }
+    )
+    assert proc.stdin and proc.stdout
+    replies = {}
+    try:
+        for message in MESSAGES:
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+            if "id" in message:  # wait for its reply before sending more
+                while message["id"] not in replies:
+                    line = proc.stdout.readline()
+                    if not line:
+                        sys.exit(f"server exited before answering {message['method']}")
+                    reply = json.loads(line)
+                    if "id" in reply:
+                        replies[reply["id"]] = reply["result"]
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=60)
     assert len(replies[1]["instructions"]) == 33000, replies[1]
     tools = {t["name"]: t["description"] for t in replies[2]["tools"]}
     assert set(tools) == {"canary_control", "canary_description"}, tools
