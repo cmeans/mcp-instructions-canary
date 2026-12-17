@@ -4,8 +4,8 @@ How much of an MCP server's `instructions` reaches the model? Clients differ: so
 
 This is a tiny MCP server built for that question. Its instructions (33,000 characters) and one tool's description (10,240 characters) hold made-up marker words at known character positions, with filler between them. You ask the model to list the words it can see, and `grade` turns its answer into the length the client delivered.
 
-- **Fresh words for every run.** Each run makes up new words, so no model can know them in advance and a guess can't match. The answer key stays on your machine, in a folder the client never sees.
-- **The cut, pinned.** Words sit 24 characters apart around the limits seen in practice (1,024, 2,048, 4,096, 8,192, 16,384, 32,768), so a cut there is pinned to a 24-character window, and to a few thousand characters anywhere else.
+- **Fresh words for every run.** Each run makes up new words, so no model can know them in advance and a guess can't match. The answer key stays on your machine, in a folder the server never sends to the client. A client with its own file tools could still read it, so keep them out of the test (below).
+- **The cut, pinned.** Words sit 24 characters apart around the limits seen in practice (1,024, 2,048, 4,096, 8,192, 16,384, 32,768), so a cut there is pinned to a 24-character window, and to within 4,744 characters anywhere else. The last word ends the text, so `yes` means all of it arrived.
 - **The handshake, logged.** The server records each request's method, protocol version and client name and version, so a result says which protocol revision it was measured on.
 - **One file.** `canary.py` needs Python 3.11+ and, to serve, the MCP Python SDK; `uv` installs it on the fly. No account, network service or real data is involved.
 
@@ -29,11 +29,14 @@ Run `new` again for each test: a model that has seen one run's words in a conver
 
 The command is the same everywhere: `uv run /full/path/to/canary.py serve`. Use the full path, since a client may start the server from any folder.
 
-**Claude Code:** for a clean measurement, run it with only this server:
+**Claude Code:** for a clean measurement, run it with only this server, and without the tools that could read the answer key:
 
 ```sh
-claude --strict-mcp-config --mcp-config '{"mcpServers": {"canary": {"command": "uv", "args": ["run", "/full/path/to/canary.py", "serve"]}}}'
+claude --strict-mcp-config --mcp-config '{"mcpServers": {"canary": {"command": "uv", "args": ["run", "/full/path/to/canary.py", "serve"]}}}' \
+  --disallowedTools "Bash,Read,Glob,Grep,Edit,Write,WebFetch,WebSearch,Agent"
 ```
+
+Any client that can read local files can find the key in `~/.mcp-instructions-canary`. Where you can't turn its file tools off, point `MCP_CANARY_STATE` at a folder the client can't reach, for `new`, `serve` and `grade` alike.
 
 **Clients with an `mcpServers` JSON config** (Claude Desktop, Cursor, Windsurf and many others):
 
@@ -65,7 +68,7 @@ canimcp instructions.delivered: partial
   notes: keeps the first 4,096 to 4,119 characters
 ```
 
-- **Instructions** gives the window the cut falls in, `every marker word reached the model` (nothing cut, up to 33,000 characters), or `no marker word reached the model`.
+- **Instructions** gives the window the cut falls in, `every marker word reached the model` (nothing cut, up to 33,000 characters), or `no marker word reached the model` (so fewer than 150 characters, if any).
 - **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients, Claude Code among them, load a tool's description only when the model asks for it.
 - **Tool description** reads the long tool's description the same way. "Not seen" can mean the client loads descriptions on demand rather than cuts them.
 - **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.

@@ -14,7 +14,8 @@ at known character positions. The model is asked to list the words it can see;
     uv run canary.py grade    # paste the model's answer; prints the result
 
 Only `serve` needs the MCP SDK. The answer key stays in the state folder,
-which the client never sees.
+which the server never sends to the client (keep the client's own file tools
+out of it: see the README).
 """
 
 from __future__ import annotations
@@ -36,51 +37,19 @@ VERSION = "0.1.0"
 # including its last letter. A client that keeps the first L characters shows
 # every word whose position is <= L. Words sit 24 characters apart (the closest
 # two can be) around the limits seen in practice (1,024, 2,048, 4,096, ...), so a
-# cut there is pinned to a 24-character window.
+# cut there is pinned to a 24-character window; elsewhere, words are at most
+# 4,744 characters apart. The last word ends the text, so seeing it means the
+# whole text arrived.
 INSTRUCTION_POSITIONS = (
-    200,
-    1000,
-    1024,
-    1048,
-    2024,
-    2048,
-    2072,
-    3000,
-    4072,
-    4096,
-    4120,
-    6000,
-    8168,
-    8192,
-    8216,
-    12000,
-    16360,
-    16384,
-    16408,
-    24000,
-    32744,
-    32768,
-    32792,
-)
+    150, 1000, 1024, 1048, 2024, 2048, 2072, 3000, 4072, 4096, 4120, 6000,
+    8168, 8192, 8216, 12000, 16360, 16384, 16408, 20000, 24000, 28000, 32744,
+    32768, 32792, 33000,
+)  # fmt: skip
 INSTRUCTIONS_LENGTH = 33000
 DESCRIPTION_POSITIONS = (
-    200,
-    488,
-    512,
-    536,
-    1000,
-    1024,
-    1048,
-    2024,
-    2048,
-    2072,
-    4072,
-    4096,
-    4120,
-    8168,
-    8192,
-    8216,
-)
+    150, 488, 512, 536, 1000, 1024, 1048, 2024, 2048, 2072, 4072, 4096, 4120,
+    8168, 8192, 8216, 10240,
+)  # fmt: skip
 DESCRIPTION_LENGTH = 10240
 
 INSTRUCTIONS_HEADER = (
@@ -234,8 +203,12 @@ class Reading:
     consistent: bool
 
 
-def read_positions(answer: str, markers: dict[int, str], full_length: int) -> Reading:
-    found = {w.lower() for w in re.findall(r"[A-Za-z]+", answer)}
+def words(answer: str) -> set[str]:
+    """The words of an answer, lowercased: marker words match whole, any case."""
+    return {w.lower() for w in re.findall(r"[A-Za-z]+", answer)}
+
+
+def read_positions(found: set[str], markers: dict[int, str]) -> Reading:
     seen = [p for p in sorted(markers) if markers[p] in found]
     missing = [p for p in sorted(markers) if markers[p] not in found]
     consistent = not seen or not missing or max(seen) < min(missing)
@@ -256,7 +229,10 @@ def describe(reading: Reading, full_length: int, what: str) -> tuple[str, str]:
             ),
         )
     if not reading.seen:
-        return "no", f"{what}: no marker word reached the model."
+        return "no", (
+            f"{what}: no marker word reached the model (so fewer than "
+            f"{min(reading.missing):,} characters, if any)."
+        )
     if reading.high is None:
         return (
             "yes",
@@ -291,14 +267,14 @@ def traffic_summary(run: Path) -> list[str]:
 
 
 def grade(answer: str, key: Key, run: Path) -> str:
-    found = {w.lower() for w in re.findall(r"[A-Za-z]+", answer)}
+    found = words(answer)
     lines = [f"Run {key.run_id}"]
     lines += ["", "Handshake (from the server's log):"] + [
         "  " + s for s in traffic_summary(run)
     ]
     lines.append("")
-    i = read_positions(answer, key.instructions, INSTRUCTIONS_LENGTH)
-    d = read_positions(answer, key.description, DESCRIPTION_LENGTH)
+    i = read_positions(found, key.instructions)
+    d = read_positions(found, key.description)
     control = key.control in found
     if control:
         lines.append("Control word: seen (the model sees this server's tools).")
@@ -333,8 +309,9 @@ def grade(answer: str, key: Key, run: Path) -> str:
 # --- Server --------------------------------------------------------------
 
 
-def serve(state: Path, name: str, http: str | None) -> None:
+def serve(state: Path, name: str, http: tuple[str, int] | None) -> None:
     from mcp.server.mcpserver import MCPServer
+    from mcp.types import ToolAnnotations
 
     key, run = current_run(state, create=True)
     log = run / "traffic.jsonl"
@@ -373,22 +350,37 @@ def serve(state: Path, name: str, http: str | None) -> None:
     def described() -> str:
         return "This tool is part of a delivery test and does nothing."
 
+    inert = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
     server.add_tool(
         control,
         name="canary_control",
         description=CONTROL_DESCRIPTION.format(word=key.control),
+        annotations=inert,
     )
     server.add_tool(
-        described, name="canary_description", description=description_text(key)
+        described,
+        name="canary_description",
+        description=description_text(key),
+        annotations=inert,
     )
     if http:
-        host, _, port = http.rpartition(":")
-        server.run("streamable-http", host=host or "127.0.0.1", port=int(port))
+        host, port = http
+        server.run("streamable-http", host=host, port=port)
     else:
         server.run("stdio")
 
 
 # --- CLI -----------------------------------------------------------------
+
+
+def host_port(text: str) -> tuple[str, int]:
+    """HOST:PORT, [IPv6]:PORT, or :PORT for 127.0.0.1."""
+    host, sep, port = text.rpartition(":")
+    if not sep or not port.isdigit() or not 0 < int(port) < 65536:
+        raise argparse.ArgumentTypeError(f"expected HOST:PORT, got {text!r}")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    return host or "127.0.0.1", int(port)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -406,7 +398,10 @@ def main(argv: list[str] | None = None) -> None:
         "--name", default="canary", help="server name (default: %(default)s)"
     )
     s.add_argument(
-        "--http", metavar="HOST:PORT", help="serve Streamable HTTP instead of stdio"
+        "--http",
+        metavar="HOST:PORT",
+        type=host_port,
+        help="serve Streamable HTTP instead of stdio",
     )
     p = sub.add_parser("prompt", help="print the prompt to give the model")
     p.add_argument("--name", default="canary", help="the server's name in the client")

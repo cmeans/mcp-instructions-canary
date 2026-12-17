@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
+import itertools
+import json
 import sys
 from pathlib import Path
 
@@ -39,23 +42,32 @@ def test_key_round_trips(key: canary.Key) -> None:
     assert canary.Key.from_json(key.to_json()) == key
 
 
-def _answer(key: canary.Key, cut: int, control: bool = True) -> str:
-    """What a model sees, as an answer: every word a cut at `cut` keeps."""
-    text = canary.instructions_text(key)[:cut]
-    words = [w for w in key.instructions.values() if w in text]
-    return "\n".join(words + ([key.control] if control else []))
+def _answer(key: canary.Key, cut: int, control: bool = True, desc_cut: int = 0) -> str:
+    """An answer listing every whole word that cuts at `cut` (instructions)
+    and `desc_cut` (the tool description) keep."""
+    kept = canary.words(canary.instructions_text(key)[:cut])
+    kept |= canary.words(canary.description_text(key)[:desc_cut])
+    found = [
+        w for w in [*key.instructions.values(), *key.description.values()] if w in kept
+    ]
+    return "\n".join(found + ([key.control] if control else []))
 
 
 @pytest.mark.parametrize(
     ("cut", "low", "high"),
-    [(2048, 2048, 2072), (4096, 4096, 4120), (4100, 4096, 4120), (8192, 8192, 8216)],
+    [
+        (150, 150, 1000),
+        (2048, 2048, 2072),
+        (4096, 4096, 4120),
+        (4100, 4096, 4120),
+        (8192, 8192, 8216),
+        (32999, 32792, 33000),
+    ],
 )
 def test_a_cut_is_pinned_between_two_words(
     key: canary.Key, cut: int, low: int, high: int
 ) -> None:
-    r = canary.read_positions(
-        _answer(key, cut), key.instructions, canary.INSTRUCTIONS_LENGTH
-    )
+    r = canary.read_positions(canary.words(_answer(key, cut)), key.instructions)
     assert (r.low, r.high, r.consistent) == (low, high, True)
     status, _ = canary.describe(r, canary.INSTRUCTIONS_LENGTH, "Instructions")
     assert status == "partial"
@@ -63,18 +75,14 @@ def test_a_cut_is_pinned_between_two_words(
 
 def test_everything_delivered_is_yes(key: canary.Key) -> None:
     r = canary.read_positions(
-        _answer(key, canary.INSTRUCTIONS_LENGTH),
-        key.instructions,
-        canary.INSTRUCTIONS_LENGTH,
+        canary.words(_answer(key, canary.INSTRUCTIONS_LENGTH)), key.instructions
     )
     assert canary.describe(r, canary.INSTRUCTIONS_LENGTH, "Instructions")[0] == "yes"
 
 
 def test_a_skipped_word_is_not_read_as_a_cut(key: canary.Key) -> None:
     words = list(key.instructions.values())
-    r = canary.read_positions(
-        "\n".join(words[:3] + words[4:]), key.instructions, canary.INSTRUCTIONS_LENGTH
-    )
+    r = canary.read_positions(set(words[:3] + words[4:]), key.instructions)
     assert not r.consistent
     assert (
         canary.describe(r, canary.INSTRUCTIONS_LENGTH, "Instructions")[0] == "unknown"
@@ -99,9 +107,74 @@ def test_grade_reports_a_partial_cut(key: canary.Key, tmp_path: Path) -> None:
 
 def test_words_are_matched_whole_and_in_any_case(key: canary.Key) -> None:
     first = key.instructions[min(key.instructions)]
-    r = canary.read_positions(
-        first.upper(), key.instructions, canary.INSTRUCTIONS_LENGTH
-    )
+    r = canary.read_positions(canary.words(first.upper()), key.instructions)
     assert r.seen == [min(key.instructions)]
-    r = canary.read_positions(first[:-1], key.instructions, canary.INSTRUCTIONS_LENGTH)
+    r = canary.read_positions(canary.words(first[:-1]), key.instructions)
     assert r.seen == []
+
+
+def test_the_last_word_ends_each_text(key: canary.Key) -> None:
+    assert max(key.instructions) == canary.INSTRUCTIONS_LENGTH
+    assert max(key.description) == canary.DESCRIPTION_LENGTH
+
+
+@pytest.mark.parametrize("cut", [0, 100, 149])
+def test_a_cut_before_the_first_word_says_how_little(key: canary.Key, cut: int) -> None:
+    r = canary.read_positions(canary.words(_answer(key, cut)), key.instructions)
+    status, sentence = canary.describe(r, canary.INSTRUCTIONS_LENGTH, "Instructions")
+    assert status == "no"
+    assert "fewer than 150 characters" in sentence
+
+
+def test_no_gap_between_words_is_wider_than_the_readme_says() -> None:
+    for positions in (canary.INSTRUCTION_POSITIONS, canary.DESCRIPTION_POSITIONS):
+        assert max(b - a for a, b in itertools.pairwise(positions)) <= 4744
+
+
+@pytest.mark.parametrize(
+    ("desc_cut", "expected"),
+    [
+        (9000, "cut after at least 8,216 and fewer than 10,240 characters"),
+        (10240, "every marker word reached the model (all 10,240 characters)"),
+        (0, "not seen"),
+    ],
+)
+def test_grade_reads_the_tool_description(
+    key: canary.Key, tmp_path: Path, desc_cut: int, expected: str
+) -> None:
+    out = canary.grade(_answer(key, 4096, desc_cut=desc_cut), key, tmp_path)
+    line = next(x for x in out.splitlines() if x.startswith("Tool description"))
+    assert expected in line
+
+
+def test_traffic_summary_counts_each_kind_of_request(tmp_path: Path) -> None:
+    rows = [
+        {"method": "initialize", "protocol": "2025-06-18", "client": "c 1"},
+        {"method": "tools/list", "protocol": None, "client": ""},
+        {"method": "tools/list", "protocol": None, "client": ""},
+    ]
+    (tmp_path / "traffic.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows) + "not json\n"
+    )
+    assert canary.traffic_summary(tmp_path) == [
+        "initialize  protocol 2025-06-18  client c 1  (1x)",
+        "tools/list  protocol -  client -  (2x)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("127.0.0.1:8000", ("127.0.0.1", 8000)),
+        ("[::1]:8000", ("::1", 8000)),
+        (":9000", ("127.0.0.1", 9000)),
+    ],
+)
+def test_host_port(text: str, expected: tuple[str, int]) -> None:
+    assert canary.host_port(text) == expected
+
+
+@pytest.mark.parametrize("text", ["127.0.0.1", "host:", "host:http", "host:70000"])
+def test_host_port_refuses(text: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        canary.host_port(text)
