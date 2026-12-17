@@ -1,0 +1,92 @@
+name: PR Label Automation (CI)
+
+# Handles label transitions when CI completes (pass or fail). Split from
+# pr-labels.yml because workflow_run fires on every CI completion (including
+# pushes to main), which has no PR. Adapted from cmeans/mcp-clipboard and
+# cmeans/mcp-synology.
+#
+# NOTE: References the CI workflow by name ("CI"). If ci.yml's name changes,
+# update it here and the file name in pr-labels.yml's on-unlabel.
+#
+# LIMITATION: workflow_run triggers always run from the default branch (main),
+# not the PR branch. Changes to this file can't be tested on a PR; they take
+# effect only after merge. This workflow never checks out or runs PR code.
+#
+# workflow_dispatch lets a maintainer run it by hand (Actions tab -> Run
+# workflow). On a new repo the workflow_run listener sometimes isn't
+# registered until the workflow has had one run; a manual run (every job
+# skips) primes it. It also helps with debugging.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+# No token permissions by default; each job asks only for what it uses.
+permissions: {}
+
+jobs:
+  # CI passed: Awaiting CI -> Ready for QA. CI failed: Awaiting CI -> CI Failed.
+  # Skips a PR with Dev Active (dev isn't done; on-unlabel in pr-labels.yml
+  # takes over). A canceled, timed-out or approval-waiting run changes nothing:
+  # the PR stays at Awaiting CI until CI is re-run.
+  on-ci-complete:
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.event == 'pull_request'
+      && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    # Two completions for the same commit (a re-run) are handled one at a time.
+    concurrency:
+      group: pr-labels-ci-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Update CI labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          # Find the open PR whose head commit AND head repository match this
+          # run (mcp-synology#203). Never by branch name: a fork chooses its
+          # branch name, so a fork branch named after a maintainer branch could
+          # relabel the maintainer's PR. A run whose commit is no longer any
+          # PR's head (pushed over) matches nothing. An API error fails the job
+          # rather than passing as "no PR".
+          PR=$(gh pr list --repo "$REPO" --state open --limit 100 \
+            --json number,headRefOid,headRepositoryOwner,headRepository \
+            --jq '[.[] | select(.headRefOid == env.HEAD_SHA and (.headRepositoryOwner.login + "/" + .headRepository.name) == env.HEAD_REPO) | .number] | first // empty')
+
+          if [ -z "$PR" ]; then
+            echo "No open PR has this run's head commit — exiting"
+            exit 0
+          fi
+
+          LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name')
+
+          if echo "$LABELS" | grep -qx "Dev Active"; then
+            echo "Dev Active present — skipping"
+            exit 0
+          fi
+
+          # Only the normal flow moves: a PR waiting on CI.
+          if ! echo "$LABELS" | grep -qx "Awaiting CI"; then
+            echo "No Awaiting CI — nothing to do"
+            exit 0
+          fi
+
+          if [ "$CONCLUSION" = "success" ]; then
+            REMOVE="Awaiting CI"
+            if echo "$LABELS" | grep -qx "CI Failed"; then
+              REMOVE="Awaiting CI,CI Failed"
+            fi
+            gh pr edit "$PR" --repo "$REPO" --remove-label "$REMOVE"
+            gh pr edit "$PR" --repo "$REPO" --add-label "Ready for QA"
+          else
+            gh pr edit "$PR" --repo "$REPO" --remove-label "Awaiting CI"
+            gh pr edit "$PR" --repo "$REPO" --add-label "CI Failed"
+          fi

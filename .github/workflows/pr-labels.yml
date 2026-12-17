@@ -1,0 +1,180 @@
+name: PR Label Automation
+
+# Handles label transitions triggered by PR events (push, label, unlabel).
+# Labeling on CI completion lives in pr-labels-ci.yml (separate workflow_run
+# trigger). Adapted from cmeans/mcp-clipboard and cmeans/mcp-synology.
+#
+# NOTE: on-unlabel reads the CI workflow by file name (ci.yml). If it is ever
+# renamed, update it here and the workflow name in pr-labels-ci.yml.
+#
+# Fork PRs get a read-only token on pull_request events, so every job here
+# skips them rather than fail. pr-labels-ci.yml moves a fork's PR only once a
+# maintainer has added Awaiting CI by hand.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, labeled, unlabeled]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  # When a PR is opened or new commits are pushed, reset to Awaiting CI.
+  # Removes stale QA/workflow labels. Keeps Dev Active if present (coexists
+  # with Awaiting CI: dev is still working, CI runs but won't promote).
+  on-push:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action == 'opened' || github.event.action == 'synchronize')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reset labels on new push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Read now, not from the event: adding Dev Active just before a push
+          # removes Awaiting CI in on-label while this runs, and the event's
+          # stale list then left the PR with no label at all (mcp-synology#565).
+          PR_LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '[.labels[].name]')
+
+          HAD_QA_ACTIVE=false
+          if echo "$PR_LABELS" | grep -q '"QA Active"'; then
+            HAD_QA_ACTIVE=true
+          fi
+
+          # Remove stale workflow labels (coalesced into one API call)
+          REMOVE=""
+          for LABEL in "Ready for QA" "Ready for QA Signoff" "QA Approved" "QA Active" "QA Failed" "CI Failed"; do
+            if echo "$PR_LABELS" | grep -q "\"$LABEL\""; then
+              REMOVE="${REMOVE:+$REMOVE,}$LABEL"
+            fi
+          done
+          if [ -n "$REMOVE" ]; then
+            gh pr edit "$PR" --repo "$REPO" --remove-label "$REMOVE"
+          fi
+
+          # Add Awaiting CI (unless already present).
+          # Dev Active is NOT removed: it coexists with Awaiting CI.
+          if ! echo "$PR_LABELS" | grep -q '"Awaiting CI"'; then
+            gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
+          fi
+
+          # If QA was actively reviewing, notify via comment
+          if [ "$HAD_QA_ACTIVE" = true ]; then
+            gh pr comment "$PR" --repo "$REPO" \
+              --body "New commits pushed while QA was active. QA review invalidated — resetting to Awaiting CI."
+          fi
+
+  # When Dev Active is removed by hand, check the head commit's CI run.
+  # Passed: promote straight to Ready for QA. Failed: CI Failed. Anything else:
+  # Awaiting CI (see the last case below). Nothing changes if the head
+  # moved or Dev Active was added back meanwhile.
+  on-unlabel:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.action == 'unlabeled'
+      && github.event.label.name == 'Dev Active'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      actions: read
+    steps:
+      - name: Transition after Dev Active removed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # A push since this event moved the head: on-push has reset the
+          # labels, and the new commit's CI run settles them.
+          CUR_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
+          if [ "$CUR_SHA" != "$HEAD_SHA" ]; then
+            echo "Head moved to $CUR_SHA — leaving the labels to its CI run"
+            exit 0
+          fi
+
+          LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name')
+          if echo "$LABELS" | grep -qx "Dev Active"; then
+            echo "Dev Active is back — nothing to do"
+            exit 0
+          fi
+
+          # Newest pull_request run of CI on the head commit. A run still in
+          # progress has no conclusion yet (empty).
+          CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request" \
+            --jq '.workflow_runs[0].conclusion // empty')
+
+          has() { echo "$LABELS" | grep -qx "$1"; }
+
+          case "$CI_CONCLUSION" in
+            success)
+              REMOVE=""
+              has "Awaiting CI" && REMOVE="Awaiting CI"
+              has "CI Failed" && REMOVE="${REMOVE:+$REMOVE,}CI Failed"
+              if [ -n "$REMOVE" ]; then
+                gh pr edit "$PR" --repo "$REPO" --remove-label "$REMOVE"
+              fi
+              has "Ready for QA" || gh pr edit "$PR" --repo "$REPO" --add-label "Ready for QA"
+              ;;
+            failure)
+              has "Awaiting CI" && gh pr edit "$PR" --repo "$REPO" --remove-label "Awaiting CI"
+              has "CI Failed" || gh pr edit "$PR" --repo "$REPO" --add-label "CI Failed"
+              ;;
+            *)
+              # Running or not started: pr-labels-ci.yml settles it when CI
+              # completes. Canceled or timed out: it stays until CI is re-run.
+              has "Awaiting CI" || gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
+              ;;
+          esac
+
+  # When a workflow label is added, clean up labels that no longer apply.
+  # Only runs for labels that have cleanup rules.
+  on-label:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.action == 'labeled'
+      && contains(fromJSON('["Ready for QA","QA Active","Dev Active","Ready for QA Signoff","QA Failed","QA Approved"]'), github.event.label.name)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clean up stale labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ADDED_LABEL: ${{ github.event.label.name }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          remove_if_present() {
+            if echo "$PR_LABELS" | grep -q "\"$1\""; then
+              gh pr edit "$PR" --repo "$REPO" --remove-label "$1"
+            fi
+          }
+
+          case "$ADDED_LABEL" in
+            "Ready for QA")
+              remove_if_present "Awaiting CI"
+              remove_if_present "CI Failed"
+              ;;
+            "QA Active")
+              remove_if_present "Ready for QA"
+              ;;
+            "Dev Active")
+              remove_if_present "QA Failed"
+              remove_if_present "CI Failed"
+              remove_if_present "Awaiting CI"
+              remove_if_present "Ready for QA"
+              ;;
+            "Ready for QA Signoff")
+              remove_if_present "QA Active"
+              ;;
+            "QA Failed")
+              remove_if_present "QA Active"
+              remove_if_present "Ready for QA Signoff"
+              ;;
+            "QA Approved")
+              remove_if_present "Ready for QA Signoff"
+              ;;
+          esac
