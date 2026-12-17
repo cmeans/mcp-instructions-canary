@@ -1,0 +1,106 @@
+# mcp-instructions-canary
+
+How much of an MCP server's `instructions` reaches the model? Clients differ: some pass all of it, some cut it short without saying so, and some drop it. The only way to know is to ask the model what it can see.
+
+This is a tiny MCP server built for that question. Its instructions (33,000 characters) and one tool's description (10,240 characters) hold made-up marker words at known character positions, with filler between them. You ask the model to list the words it can see, and `grade` turns its answer into the length the client delivered.
+
+- **Fresh words for every run.** Each run makes up new words, so no model can know them in advance and a guess can't match. The answer key stays on your machine, in a folder the server never sends to the client. A client with its own file tools could still read it, so keep them out of the test (below).
+- **The cut, pinned.** Words sit 24 characters apart around the limits seen in practice (1,024, 2,048, 4,096, 8,192, 16,384, 32,768), so a cut there is pinned to a 24-character window, and to within 4,744 characters anywhere else. The last word ends the text, so `yes` means all of it arrived.
+- **The handshake, logged.** The server records each request's method, protocol version and client name and version, so a result says which protocol revision it was measured on.
+- **One file.** `canary.py` needs Python 3.11+ and, to serve, the MCP Python SDK; `uv` installs it on the fly. No account, network service or real data is involved.
+
+## Run it
+
+You need [uv](https://docs.astral.sh/uv/).
+
+```sh
+git clone https://github.com/cmeans/mcp-instructions-canary
+cd mcp-instructions-canary
+uv run canary.py new        # start a run: fresh words, new answer key
+```
+
+1. **Add the server to your client** (below), named `canary`, then start or restart the client so it loads this run's words. A new run always needs a restart.
+2. **Start a new conversation** and give the model the prompt that `uv run canary.py prompt` prints. Don't add anything to it.
+3. **Grade the answer:** copy the model's whole reply into a file and run `uv run canary.py grade answer.txt` (or pipe it in).
+
+Run `new` again for each test: a model that has seen one run's words in a conversation could repeat them.
+
+### Adding the server
+
+The command is the same everywhere: `uv run /full/path/to/canary.py serve`. Use the full path, since a client may start the server from any folder.
+
+**Claude Code:** for a clean measurement, run it with only this server and with no built-in tools, so nothing can read the answer key:
+
+```sh
+claude --strict-mcp-config --mcp-config '{"mcpServers": {"canary": {"command": "uv", "args": ["run", "/full/path/to/canary.py", "serve"]}}}' \
+  --tools ""
+```
+
+`--tools ""` turns off every built-in tool and keeps the canary's own. It also turns off tool search, so Claude Code loads the canary's tool descriptions up front and the tool description gets measured too.
+
+Any client that can read local files can find the key in `~/.mcp-instructions-canary`. Where you can't turn its file tools off, point `MCP_CANARY_STATE` at a folder those tools aren't allowed into (the server itself still reads and writes it), for `new`, `serve` and `grade` alike. Set it in your shell for `new` and `grade`, and in the server's entry for `serve`, since a client that starts the server may not pass your shell's variables on:
+
+```json
+"canary": {
+  "command": "uv",
+  "args": ["run", "/full/path/to/canary.py", "serve"],
+  "env": {"MCP_CANARY_STATE": "/full/path/to/canary-state"}
+}
+```
+
+**Clients with an `mcpServers` JSON config** (Claude Desktop, Cursor, Windsurf and many others):
+
+```json
+{
+  "mcpServers": {
+    "canary": {
+      "command": "uv",
+      "args": ["run", "/full/path/to/canary.py", "serve"]
+    }
+  }
+}
+```
+
+**Remote (HTTP) clients:** `uv run canary.py serve --http 127.0.0.1:8000` serves Streamable HTTP at `/mcp`. A hosted client needs a public HTTPS URL in front of it, such as a tunnel; that setup is yours.
+
+## Reading the result
+
+```
+Handshake (from the server's log):
+  server/discover  protocol 2026-07-28  client claude-code 2.1.349  (2x)
+  tools/list  protocol 2026-07-28  client claude-code 2.1.349  (1x)
+
+Control word: not seen. ...
+Instructions: cut after at least 4,096 and fewer than 4,120 characters (of 33,000).
+Tool description: not seen. ...
+
+canimcp instructions.delivered: partial
+  notes: keeps the first 4,096 to 4,119 characters
+```
+
+- **Instructions** gives the window the cut falls in, `every marker word reached the model` (nothing cut, up to 33,000 characters), or `no marker word reached the model` (so fewer than 150 characters, if any).
+- **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above).
+- **Tool description** reads the long tool's description the same way. "Not seen" can mean the client loads descriptions on demand rather than cuts them.
+- **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.
+- **No traffic logged** means this run's server logged nothing: the client didn't start it (check the path and restart the client), it uses another state folder (`MCP_CANARY_STATE`), or it couldn't write the log (see the client's MCP log).
+
+The last line is the status for [canimcp](https://github.com/blues/canimcp)'s `instructions.delivered` row: `yes`, `partial` with the limit, `no`, or `unknown`.
+
+## Results so far
+
+| Client | Version | Protocol | Instructions delivered | Tool description delivered | Source |
+|---|---|---|---|---|---|
+| Claude Code | 2.1.349 | 2026-07-28 (`server/discover`) | first 4,096 characters, then `… [truncated]` | not measured | [cmeans/mcp-synology#965](https://github.com/cmeans/mcp-synology/issues/965) |
+| Claude Code | 2.1.352 | 2026-07-28 (`server/discover`) | first 4,096 to 4,119 characters | first 4,096 to 4,119 characters (with `--tools ""`) | this canary |
+
+Measured another client? Open an issue with the client and its version, the platform, the `grade` output and the model's answer.
+
+## Limits
+
+- It measures what the model reports seeing. A model can miss a word in 33,000 characters of filler; the grader catches a gap, but not a model that misses every word after some point. Asking twice on a fresh run settles it.
+- Characters are ASCII, so a limit in bytes, UTF-16 units or characters reads the same. A limit in tokens shows up as a character count for this text only.
+- Clients that leave the instructions to the model's discretion, or summarize them, aren't covered: the test checks for verbatim words.
+
+## License
+
+Apache-2.0
