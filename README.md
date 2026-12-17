@@ -38,7 +38,7 @@ claude --strict-mcp-config --mcp-config '{"mcpServers": {"canary": {"command": "
 
 `--tools ""` turns off every built-in tool and keeps the canary's own. It also turns off tool search, so Claude Code loads the canary's tool descriptions up front and the tool description gets measured too.
 
-Any client that can read local files can find the key in `~/.mcp-instructions-canary`. Where you can't turn its file tools off, point `MCP_CANARY_STATE` at a folder the client can't reach, for `new`, `serve` and `grade` alike. Set it in your shell for `new` and `grade`, and in the server's entry for `serve`, since a client that starts the server may not pass your shell's variables on:
+Any client that can read local files can find the key in `~/.mcp-instructions-canary`. Where you can't turn its file tools off, point `MCP_CANARY_STATE` at a folder those tools aren't allowed into (the server itself still reads and writes it), for `new`, `serve` and `grade` alike. Set it in your shell for `new` and `grade`, and in the server's entry for `serve`, since a client that starts the server may not pass your shell's variables on:
 
 ```json
 "canary": {

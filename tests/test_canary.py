@@ -178,3 +178,37 @@ def test_host_port(text: str, expected: tuple[str, int]) -> None:
 def test_host_port_refuses(text: str) -> None:
     with pytest.raises(argparse.ArgumentTypeError):
         canary.host_port(text)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "Marker word budibudop".encode("utf-16"),  # PowerShell 5.1's `>`
+        "Marker word budibudop".encode("utf-16-be").join([b"\xfe\xff", b""]),
+        b"\xef\xbb\xbfMarker word budibudop",
+        b"Marker word budibudop",
+    ],
+)
+def test_read_answer_decodes_common_encodings(data: bytes) -> None:
+    assert canary.read_answer(data) == "Marker word budibudop"
+
+
+def test_state_folder_expands_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MCP_CANARY_STATE", "~/from-env")
+    assert canary.default_state_dir() == tmp_path / "from-env"
+    canary.main(["--state", "~/from-flag", "new"])
+    assert (tmp_path / "from-flag" / "current").exists()
+
+
+def test_grade_exits_cleanly_on_a_missing_answer_or_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    canary.main(["--state", str(tmp_path), "new"])
+    with pytest.raises(SystemExit, match="Can't read the answer file"):
+        canary.main(["--state", str(tmp_path), "grade", str(tmp_path / "nope.txt")])
+    (tmp_path / "current").write_text("gone")
+    with pytest.raises(SystemExit, match="current run's key is missing"):
+        canary.main(["--state", str(tmp_path), "grade", str(tmp_path / "nope.txt")])

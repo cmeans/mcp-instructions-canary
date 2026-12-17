@@ -12,6 +12,7 @@ at known character positions. The model is asked to list the words it can see;
     uv run canary.py serve    # what the client runs (stdio; --http for remote)
     uv run canary.py prompt   # the prompt to give the model
     uv run canary.py grade    # paste the model's answer; prints the result
+    uv run canary.py show     # print this run's instructions text
 
 Only `serve` needs the MCP SDK. The answer key stays in the state folder,
 which the server never sends to the client (keep the client's own file tools
@@ -77,7 +78,8 @@ _VOWELS = "aeiou"
 
 def default_state_dir() -> Path:
     env = os.environ.get("MCP_CANARY_STATE")
-    return Path(env) if env else Path.home() / ".mcp-instructions-canary"
+    # Client configs don't expand `~` in env values, so expand it here.
+    return Path(env).expanduser() if env else Path.home() / ".mcp-instructions-canary"
 
 
 def make_word(used: set[str]) -> str:
@@ -188,7 +190,11 @@ def current_run(state: Path, create: bool) -> tuple[Key, Path]:
             sys.exit(f"No run yet in {state}: run `canary.py new` first.")
         save_new_run(state)
     run = state / "runs" / marker.read_text().strip()
-    return Key.from_json((run / "key.json").read_text()), run
+    try:
+        key_text = (run / "key.json").read_text()
+    except FileNotFoundError:
+        sys.exit(f"The current run's key is missing ({run}): run `canary.py new`.")
+    return Key.from_json(key_text), run
 
 
 # --- Grading -------------------------------------------------------------
@@ -280,9 +286,9 @@ def grade(answer: str, key: Key, run: Path) -> str:
         lines.append("Control word: seen (the model sees this server's tools).")
     else:
         lines.append(
-            "Control word: not seen. Some clients (Claude Code among them) load a "
-            "tool's description only when the model asks for it, so this alone "
-            "proves nothing."
+            "Control word: not seen. Some clients load a tool's description only "
+            "when the model asks for it (Claude Code does, unless run with "
+            '--tools ""), so this alone proves nothing.'
         )
     status, sentence = describe(i, INSTRUCTIONS_LENGTH, "Instructions")
     if status == "no" and not control:
@@ -316,25 +322,35 @@ def serve(state: Path, name: str, http: tuple[str, int] | None) -> None:
     key, run = current_run(state, create=True)
     log = run / "traffic.jsonl"
 
+    warned = False
+
     async def record(ctx: Any, call_next: Any) -> Any:
-        params = ctx.params if isinstance(ctx.params, dict) else {}
-        meta = params.get("_meta") or {}
-        client = (
-            params.get("clientInfo")
-            or meta.get("io.modelcontextprotocol/clientInfo")
-            or {}
-        )
-        row = {
-            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "method": getattr(ctx, "method", "?"),
-            "protocol": params.get("protocolVersion")
-            or meta.get("io.modelcontextprotocol/protocolVersion"),
-            "client": " ".join(
-                str(client.get(k, "")) for k in ("name", "version")
-            ).strip(),
-        }
-        with log.open("a") as f:
-            f.write(json.dumps(row) + "\n")
+        # The log is a side channel: a failure here must never fail the
+        # request, or the client never gets the instructions being measured.
+        nonlocal warned
+        try:
+            params = ctx.params if isinstance(ctx.params, dict) else {}
+            meta = params.get("_meta") or {}
+            client = (
+                params.get("clientInfo")
+                or meta.get("io.modelcontextprotocol/clientInfo")
+                or {}
+            )
+            row = {
+                "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "method": getattr(ctx, "method", "?"),
+                "protocol": params.get("protocolVersion")
+                or meta.get("io.modelcontextprotocol/protocolVersion"),
+                "client": " ".join(
+                    str(client.get(k, "")) for k in ("name", "version")
+                ).strip(),
+            }
+            with log.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+        except Exception as e:  # noqa: BLE001
+            if not warned:
+                warned = True
+                print(f"canary: can't log traffic to {log}: {e}", file=sys.stderr)
         return await call_next(ctx)
 
     server = MCPServer(
@@ -383,13 +399,21 @@ def host_port(text: str) -> tuple[str, int]:
     return host or "127.0.0.1", int(port)
 
 
+def read_answer(data: bytes) -> str:
+    """Decode an answer file: UTF-16 with a BOM (Windows PowerShell's `>`), else UTF-8."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    return data.decode("utf-8-sig", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="canary.py", description=__doc__.splitlines()[0])
     ap.add_argument(
         "--state",
-        type=Path,
+        type=lambda s: Path(s).expanduser(),
         default=default_state_dir(),
-        help="folder for runs and answer keys (default: %(default)s, or $MCP_CANARY_STATE)",
+        help="folder for runs and answer keys "
+        "(default: $MCP_CANARY_STATE, else ~/.mcp-instructions-canary)",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("new", help="start a run with fresh marker words")
@@ -422,7 +446,13 @@ def main(argv: list[str] | None = None) -> None:
         print(PROMPT.format(name=a.name))
     elif a.cmd == "grade":
         key, run = current_run(a.state, create=False)
-        answer = a.answer.read_text() if a.answer else sys.stdin.read()
+        if a.answer:
+            try:
+                answer = read_answer(a.answer.read_bytes())
+            except OSError as e:
+                sys.exit(f"Can't read the answer file: {e}")
+        else:
+            answer = sys.stdin.read()
         (run / "answer.txt").write_text(answer)
         print(grade(answer, key, run))
     elif a.cmd == "show":
