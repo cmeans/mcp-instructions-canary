@@ -78,10 +78,15 @@ _VOWELS = "aeiou"
 
 def default_state_dir() -> Path:
     env = os.environ.get("MCP_CANARY_STATE")
+    return state_dir(env) if env else Path.home() / ".mcp-instructions-canary"
+
+
+def state_dir(text: str) -> Path:
     # Client configs don't expand `~` in env values, so expand it here.
-    if not env:
-        return Path.home() / ".mcp-instructions-canary"
-    return Path(env).expanduser().resolve()
+    try:
+        return Path(text).expanduser().resolve()
+    except RuntimeError as e:  # `~name` for an unknown user
+        sys.exit(f"Can't use the state folder {text}: {e}")
 
 
 def make_word(used: set[str]) -> str:
@@ -192,24 +197,41 @@ def save_new_run(state: Path) -> Key:
 
 
 def current_run(state: Path) -> tuple[Key, Path]:
+    marker = state / "current"
+    unreadable = (
+        "Check its permissions, or use another state folder "
+        "(MCP_CANARY_STATE or --state)."
+    )
     try:
-        run_id = (state / "current").read_text().strip()
+        run = state / "runs" / marker.read_text().strip()
     except (FileNotFoundError, NotADirectoryError):
         sys.exit(f"No run yet in {state}: run `canary.py new` first.")
-    except (OSError, ValueError) as e:
-        sys.exit(f"Can't read the current run in {state}: {e}")
-    run = state / "runs" / run_id
+    except OSError as e:
+        sys.exit(f"Can't read {marker}: {e.strerror}. {unreadable}")
+    except ValueError:
+        sys.exit(f"{marker} is damaged: run `canary.py new`.")
+    path = run / "key.json"
     try:
-        return Key.from_json((run / "key.json").read_text()), run
+        key = Key.from_json(path.read_text())
+        check_key(key)
     except FileNotFoundError:
         sys.exit(f"The current run's key is missing ({run}): run `canary.py new`.")
     except OSError as e:
-        sys.exit(f"Can't read the current run's key: {e}")
-    except (ValueError, KeyError, TypeError, AttributeError):
-        sys.exit(
-            f"The current run's key is damaged ({run / 'key.json'}): "
-            "run `canary.py new`."
-        )
+        sys.exit(f"Can't read {path}: {e.strerror}. {unreadable}")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        sys.exit(f"The current run's key is damaged ({path}): run `canary.py new`.")
+    return key, run
+
+
+def check_key(key: Key) -> None:
+    """Raise ValueError unless the key can be served and graded."""
+    marks = [key.control, *key.instructions.values(), *key.description.values()]
+    if not all(isinstance(w, str) for w in marks):
+        raise ValueError("a marker word isn't text")
+    if not key.instructions or not key.description:
+        raise ValueError("no marker words")
+    instructions_text(key)  # these raise if the words don't fit their positions
+    description_text(key)
 
 
 def run_to_serve(state: Path) -> tuple[Key, Path]:
@@ -311,6 +333,8 @@ def traffic_summary(run: Path) -> list[str]:
         try:
             r = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(r, dict):
             continue
         k = (r.get("method", "?"), r.get("protocol") or "-", r.get("client") or "-")
         rows[k] = rows.get(k, 0) + 1
@@ -463,7 +487,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="canary.py", description=__doc__.splitlines()[0])
     ap.add_argument(
         "--state",
-        type=lambda s: Path(s).expanduser().resolve(),
+        type=state_dir,
         default=default_state_dir(),
         help="folder for runs and answer keys "
         "(default: $MCP_CANARY_STATE, else ~/.mcp-instructions-canary)",
@@ -499,19 +523,17 @@ def main(argv: list[str] | None = None) -> None:
         print(PROMPT.format(name=a.name))
     elif a.cmd == "grade":
         key, run = current_run(a.state)
-        if a.answer:
-            try:
-                answer = read_answer(a.answer.read_bytes())
-            except (OSError, UnicodeDecodeError) as e:
-                sys.exit(f"Can't read the answer file: {e}")
-        else:
-            if sys.stdin.isatty():
-                print(
-                    "Paste the model's answer, then press Enter and Ctrl-D "
-                    "(on Windows, Ctrl-Z and Enter).",
-                    file=sys.stderr,
-                )
-            answer = sys.stdin.read()
+        if not a.answer and sys.stdin.isatty():
+            print(
+                "Paste the model's answer, then press Enter and Ctrl-D "
+                "(on Windows, Ctrl-Z and Enter).",
+                file=sys.stderr,
+            )
+        try:
+            data = a.answer.read_bytes() if a.answer else sys.stdin.buffer.read()
+            answer = read_answer(data)
+        except (OSError, UnicodeDecodeError) as e:
+            sys.exit(f"Can't read the answer{' file' if a.answer else ''}: {e}")
         try:  # a copy for the record; grading doesn't depend on it
             save_answer(run, answer)
         except OSError as e:

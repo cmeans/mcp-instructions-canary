@@ -274,12 +274,26 @@ def test_a_damaged_key_exits_cleanly(
         canary.main(["--state", str(tmp_path), command])
 
 
-def test_a_key_with_the_wrong_shape_is_damaged(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"instructions": []},
+        {"instructions": {}},
+        {"description": {}},
+        {"instructions": {"5": "x"}},  # doesn't fit at its position
+        {"description": {"150": "x" * 200}},
+        {"control": ["x"]},
+    ],
+)
+def test_a_key_that_cant_be_served_is_damaged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: dict
+) -> None:
     key = canary.save_new_run(tmp_path)
     path = tmp_path / "runs" / key.run_id / "key.json"
-    path.write_text(json.dumps({**json.loads(key.to_json()), "instructions": []}))
+    path.write_text(json.dumps({**json.loads(key.to_json()), **change}))
     with pytest.raises(SystemExit, match="key is damaged"):
-        canary.current_run(tmp_path)
+        canary.run_to_serve(tmp_path)
+    assert "serving" not in capsys.readouterr().err
 
 
 def test_a_state_folder_that_cant_be_created_exits_cleanly(tmp_path: Path) -> None:
@@ -292,9 +306,20 @@ def test_a_state_folder_that_cant_be_created_exits_cleanly(tmp_path: Path) -> No
 
 
 def test_an_unreadable_current_run_exits_cleanly(tmp_path: Path) -> None:
+    show = ["--state", str(tmp_path), "show"]
+    key = canary.save_new_run(tmp_path)
+    path = tmp_path / "runs" / key.run_id / "key.json"
+    path.unlink()
+    path.mkdir()  # can't be read as a file
+    with pytest.raises(SystemExit, match=r"Can't read .*key\.json.*permissions"):
+        canary.main(show)
+    (tmp_path / "current").write_bytes(b"\xff\xfe")
+    with pytest.raises(SystemExit, match=r"current is damaged: run `canary\.py new`"):
+        canary.main(show)
+    (tmp_path / "current").unlink()
     (tmp_path / "current").mkdir()
-    with pytest.raises(SystemExit, match="Can't read the current run"):
-        canary.main(["--state", str(tmp_path), "show"])
+    with pytest.raises(SystemExit, match=r"Can't read .*current.*permissions"):
+        canary.main(show)
 
 
 def test_serve_says_which_run_and_folder(
@@ -317,8 +342,31 @@ def test_grade_says_how_to_end_a_pasted_answer(
     terminal: bool,
 ) -> None:
     canary.save_new_run(tmp_path)
-    stdin = io.StringIO("nothing")
+    stdin = io.TextIOWrapper(io.BytesIO(b"nothing"))
     monkeypatch.setattr(stdin, "isatty", lambda: terminal, raising=False)
     monkeypatch.setattr(sys, "stdin", stdin)
     canary.main(["--state", str(tmp_path), "grade"])
     assert ("Ctrl-D" in capsys.readouterr().err) is terminal
+
+
+def test_grade_decodes_a_piped_answer_like_a_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = canary.save_new_run(tmp_path)
+    piped = io.TextIOWrapper(io.BytesIO(key.control.encode("utf-16")))
+    monkeypatch.setattr(sys, "stdin", piped)
+    canary.main(["--state", str(tmp_path), "grade"])
+    assert "Control word: seen" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\xff\xfea")))
+    with pytest.raises(SystemExit, match="Can't read the answer: "):
+        canary.main(["--state", str(tmp_path), "grade"])
+
+
+def test_a_log_line_that_isnt_an_object_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / "traffic.jsonl").write_text('[]\n5\n{"method": "ping"}\n')
+    assert canary.traffic_summary(tmp_path) == ["ping  protocol -  client -  (1x)"]
+
+
+def test_an_unknown_user_in_the_state_folder_exits_cleanly() -> None:
+    with pytest.raises(SystemExit, match="Can't use the state folder ~nosuchuser/x"):
+        canary.main(["--state", "~nosuchuser/x", "new"])
