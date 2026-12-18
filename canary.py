@@ -235,8 +235,8 @@ def check_key(key: Key) -> None:
 
 
 def run_to_serve(state: Path) -> tuple[Key, Path]:
-    """The current run, or a new one if there's none; says which on stderr, which
-    clients keep in their MCP log (stdout carries the protocol)."""
+    """The current run, or a new one if there's none; says which on stderr
+    (stdout carries the protocol)."""
     note = ""
     if not os.path.lexists(state / "current"):
         save_new_run(state)
@@ -321,7 +321,8 @@ def traffic_summary(run: Path) -> list[str]:
         (
             f"No traffic logged in {run}: the client didn't start this run's server, "
             "the server uses another state folder (MCP_CANARY_STATE), or it couldn't "
-            "write the log (see the client's MCP log)."
+            "write the log (see the server's stderr: the client's MCP log, or the "
+            "terminal with --http)."
         )
     ]
     try:
