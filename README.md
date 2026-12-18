@@ -108,7 +108,7 @@ Runs made with this canary. [canimcp.dev](https://canimcp.dev) has the current m
 |---|---|---|---|---|---|
 | Claude Code | 2.1.349 | 2026-07-28 (`server/discover`) | first 4,096 characters, then `… [truncated]` | not measured | [cmeans/mcp-synology#965](https://github.com/cmeans/mcp-synology/issues/965) |
 | Claude Code | 2.1.352 | 2026-07-28 (`server/discover`) | first 4,096 to 4,119 characters | first 4,096 to 4,119 characters (with `--tools ""`) | this canary |
-| Claude Desktop, chat (Linux) | 19.28495.1 | 2025-11-25 (`initialize`) | none seen: the model had the canary's tools by name only (as `mcp__remote-devices__canary__*`), and saw instructions only from servers the app itself provides | not measured: the model was shown tool names only, with descriptions loaded on demand | this canary |
+| Claude Desktop, chat (Linux) | 19.28495.1 | 2025-11-25 (`initialize`) | none up front: the model had the canary's tools by name only (as `mcp__remote-devices__canary__*`). No local server's instructions reached it (clipboard and two mcp-synology servers, which send instructions, were missing too); only connectors' and the app's own did | not measured: the model was shown tool names only, with descriptions loaded on demand | this canary |
 
 Measured another client? [Send it to canimcp](#send-the-result-to-canimcp), and open an issue here with the client and its version, the platform, the `grade` output and the model's answer, so it can join this table (the issue can be the report's source URL).
 
