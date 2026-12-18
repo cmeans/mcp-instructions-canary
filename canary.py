@@ -179,24 +179,58 @@ def description_text(key: Key) -> str:
 def save_new_run(state: Path) -> Key:
     key = new_key()
     run = state / "runs" / key.run_id
-    run.mkdir(parents=True, exist_ok=True)
-    (run / "key.json").write_text(key.to_json())
-    (state / "current").write_text(key.run_id)
+    try:
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "key.json").write_text(key.to_json())
+        (state / "current").write_text(key.run_id)
+    except OSError as e:
+        sys.exit(
+            f"Can't write a run to the state folder {state}: {e}. Point "
+            "MCP_CANARY_STATE (or --state) at a folder you can write to."
+        )
     return key
 
 
-def current_run(state: Path, create: bool) -> tuple[Key, Path]:
-    marker = state / "current"
-    if not marker.exists():
-        if not create:
-            sys.exit(f"No run yet in {state}: run `canary.py new` first.")
-        save_new_run(state)
-    run = state / "runs" / marker.read_text().strip()
+def current_run(state: Path) -> tuple[Key, Path]:
     try:
-        key_text = (run / "key.json").read_text()
+        run_id = (state / "current").read_text().strip()
+    except (FileNotFoundError, NotADirectoryError):
+        sys.exit(f"No run yet in {state}: run `canary.py new` first.")
+    except (OSError, ValueError) as e:
+        sys.exit(f"Can't read the current run in {state}: {e}")
+    run = state / "runs" / run_id
+    try:
+        return Key.from_json((run / "key.json").read_text()), run
     except FileNotFoundError:
         sys.exit(f"The current run's key is missing ({run}): run `canary.py new`.")
-    return Key.from_json(key_text), run
+    except OSError as e:
+        sys.exit(f"Can't read the current run's key: {e}")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        sys.exit(
+            f"The current run's key is damaged ({run / 'key.json'}): "
+            "run `canary.py new`."
+        )
+
+
+def run_to_serve(state: Path) -> tuple[Key, Path]:
+    """The current run, or a new one if there's none; says which on stderr, which
+    clients keep in their MCP log (stdout carries the protocol)."""
+    note = ""
+    if not os.path.lexists(state / "current"):
+        save_new_run(state)
+        note = " (new run)"
+    key, run = current_run(state)
+    print(f"canary: serving run {key.run_id}{note} from {state}", file=sys.stderr)
+    return key, run
+
+
+def save_answer(run: Path, answer: str) -> None:
+    """Keep each graded answer: answer-1.txt, answer-2.txt, ..."""
+    n = 1
+    while (run / f"answer-{n}.txt").exists():
+        n += 1
+    with (run / f"answer-{n}.txt").open("x", encoding="utf-8", errors="replace") as f:
+        f.write(answer)
 
 
 # --- Grading -------------------------------------------------------------
@@ -332,7 +366,7 @@ def serve(state: Path, name: str, http: tuple[str, int] | None) -> None:
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
-    key, run = current_run(state, create=True)
+    key, run = run_to_serve(state)
     log = run / "traffic.jsonl"
 
     warned = False
@@ -464,21 +498,27 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "prompt":
         print(PROMPT.format(name=a.name))
     elif a.cmd == "grade":
-        key, run = current_run(a.state, create=False)
+        key, run = current_run(a.state)
         if a.answer:
             try:
                 answer = read_answer(a.answer.read_bytes())
             except (OSError, UnicodeDecodeError) as e:
                 sys.exit(f"Can't read the answer file: {e}")
         else:
+            if sys.stdin.isatty():
+                print(
+                    "Paste the model's answer, then press Enter and Ctrl-D "
+                    "(on Windows, Ctrl-Z and Enter).",
+                    file=sys.stderr,
+                )
             answer = sys.stdin.read()
         try:  # a copy for the record; grading doesn't depend on it
-            (run / "answer.txt").write_text(answer, encoding="utf-8", errors="replace")
+            save_answer(run, answer)
         except OSError as e:
             print(f"canary: can't save the answer to {run}: {e}", file=sys.stderr)
         print(grade(answer, key, run))
     elif a.cmd == "show":
-        key, _ = current_run(a.state, create=False)
+        key, _ = current_run(a.state)
         print(instructions_text(key))
 
 
