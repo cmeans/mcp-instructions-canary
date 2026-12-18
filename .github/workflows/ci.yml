@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 14 * * 1"  # Mondays: try the newest mcp 2.x (job newest-sdk)
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -19,3 +22,22 @@ jobs:
       - run: uvx ruff check canary.py tests
       - run: uv run --python ${{ matrix.python }} --with pytest pytest -q
       - run: uv run --python ${{ matrix.python }} tests/smoke.py
+
+  # canary.py pins mcp to 2.3.x because its middleware API is provisional.
+  # This job lifts the pin to the newest 2.x, so a new minor that breaks
+  # serve fails here (and emails the maintainer) before anyone moves the pin.
+  newest-sdk:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Lift the mcp pin to <3
+        run: |
+          sed -i 's/"mcp>=2.3,<2.4"/"mcp>=2.3,<3"/' canary.py
+          grep -q '"mcp>=2.3,<3"' canary.py || { echo "::error::pin not found in canary.py"; exit 1; }
+      - name: mcp version under test
+        run: uv run -q --with 'mcp>=2.3,<3' python -c "import importlib.metadata as m; print('mcp', m.version('mcp'))"
+      - run: uv run --with pytest pytest -q
+      - run: uv run tests/smoke.py
