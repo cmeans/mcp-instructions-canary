@@ -40,8 +40,16 @@ jobs:
           # Read now, not from the event: adding Dev Active just before a push
           # removes Awaiting CI in on-label while this runs, and the event's
           # stale list then left the PR with no label at all (mcp-synology#565).
-          read -r HEAD PR_LABELS < <(gh pr view "$PR" --repo "$REPO" --json headRefOid,labels \
-            --jq '[.headRefOid, ([.labels[].name] | tojson)] | @tsv')
+          # Capture, then check: an error body on stdout must not pass for an
+          # answer (#16).
+          OUT=$(gh pr view "$PR" --repo "$REPO" --json headRefOid,labels \
+            --jq '[.headRefOid, ([.labels[].name] | tojson)] | @tsv') \
+            || { echo "::error::Couldn't read PR #$PR"; exit 1; }
+          read -r HEAD PR_LABELS <<< "$OUT"
+          if ! [[ "$HEAD" =~ ^[0-9a-f]{40}$ && "$PR_LABELS" == \[*\] ]]; then
+            echo "::error::Unexpected answer reading PR #$PR: $OUT"
+            exit 1
+          fi
 
           HAD_QA_ACTIVE=false
           if echo "$PR_LABELS" | grep -q '"QA Active"'; then
