@@ -6,6 +6,7 @@ traffic log can't be written. Run: uv run tests/smoke.py"""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import signal
@@ -174,7 +175,7 @@ def over_http(state: str, messages: list[dict]) -> tuple[dict, str]:
                     body = response.read().decode()
             except urllib.error.HTTPError as e:
                 sys.exit(f"{message['method']}: HTTP {e.code} {e.read().decode()}")
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 server.fail(message["method"])
             if "id" not in message:
                 continue
