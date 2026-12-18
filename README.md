@@ -81,7 +81,7 @@ canimcp instructions.delivered: partial
 ```
 
 - **Instructions** gives the window the cut falls in, `every marker word reached the model` (nothing cut, up to 33,000 characters), or `no marker word reached the model` (so fewer than 150 characters, if any).
-- **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above).
+- **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above). For such a client, ask a second time in the same conversation: have the model load the canary's two tools through its tool search, without calling them, then list the marker words again and grade that reply. The Claude Desktop row below was measured this way.
 - **Tool description** reads the long tool's description the same way. "Not seen" can mean the client loads descriptions on demand rather than cuts them.
 - **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.
 - **No traffic logged** means this run's server logged nothing: the client didn't start it (check the path and restart the client), it uses another state folder (`MCP_CANARY_STATE`), or it couldn't write the log (see the client's MCP log).
@@ -92,11 +92,18 @@ The last line is the status for canimcp's `instructions.delivered` row: `yes`, `
 
 [canimcp.dev](https://canimcp.dev) is where server authors look this up, so a result belongs there. File a [client support report](https://github.com/blues/canimcp/issues/new?template=client-support-report.yml); a bot turns it into a pull request for canimcp's maintainers to review.
 
-- **Client ID:** the client's existing id in canimcp's [`data/clients/`](https://github.com/blues/canimcp/tree/main/data/clients) (for example `claude-code`), so the cell lands on the right row.
+Open an issue in this repo first, with the client and its version, the platform, the `grade` output and the model's answer: the report needs a public source, and the issue can be it. Then fill in the form:
+
+- **Client ID:** the canimcp client in [`data/clients/`](https://github.com/blues/canimcp/tree/main/data/clients) whose `clientInfo_name` matches the client name on `grade`'s handshake line (for example `claude-code`), so the cell lands on the right row.
+- **Client name** and **Client URL:** as in that client's file (an existing client keeps its own).
 - **Feature IDs:** `instructions.delivered`.
-- **Support status** and **Notes:** the `canimcp` line at the end of `grade`'s output, and its `notes:` line when there is one. Add the handshake line (protocol and client version) to the notes.
-- **Source URL:** a public page with the `grade` output and the model's answer, such as an issue in this repo.
-- **Version tested:** the client's version.
+- **Support status:** the `canimcp` line at the end of `grade`'s output.
+- **Notes:** `grade`'s `notes:` line when there is one, plus:
+  - the protocol revision from the handshake line, and how many servers the client had configured;
+  - for `yes`, the length tested (33,000 characters);
+  - the surface you tested (app, chat or agent mode, local or remote server), since one client id can cover several and they may differ. canimcp asks for this especially with `no`.
+- **Source URL:** the issue.
+- **Version tested:** the version a user sees (the app's own version, when it differs from the handshake's).
 
 With `unknown`, there's nothing to report yet: find out why first (see the bullets above).
 
@@ -108,9 +115,9 @@ Runs made with this canary. [canimcp.dev](https://canimcp.dev) has the current m
 |---|---|---|---|---|---|
 | Claude Code | 2.1.349 | 2026-07-28 (`server/discover`) | first 4,096 characters, then `… [truncated]` | not measured | [cmeans/mcp-synology#965](https://github.com/cmeans/mcp-synology/issues/965) |
 | Claude Code | 2.1.352 | 2026-07-28 (`server/discover`) | first 4,096 to 4,119 characters | first 4,096 to 4,119 characters (with `--tools ""`) | this canary |
-| Claude Desktop, chat (Linux) | 19.28495.1 | 2025-11-25 (`initialize`) | none, before or after the model loaded the canary's tools. No local server's instructions reached it (clipboard and two mcp-synology servers, which send instructions, were missing too); only connectors' and the app's own did | all 10,240 characters, once the model loads the tool (until then it sees tool names only) | this canary |
+| Claude Desktop, chat (Linux) | 19.28495.1 (handshake: `claude-ai 0.1.0`) | 2025-11-25 (`initialize`) | none, before or after the model loaded the canary's tools. No other local server's instructions reached it up front either (clipboard and two mcp-synology servers, which send instructions), while the model did see instructions from servers the app connects itself | all 10,240 characters, once the model loads the tool (until then it sees tool names only) | this canary |
 
-Measured another client? [Send it to canimcp](#send-the-result-to-canimcp), and open an issue here with the client and its version, the platform, the `grade` output and the model's answer, so it can join this table (the issue can be the report's source URL).
+Measured another client? Open an issue here and [send it to canimcp](#send-the-result-to-canimcp), and it can join this table.
 
 ## Limits
 
