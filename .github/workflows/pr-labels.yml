@@ -76,9 +76,14 @@ jobs:
           RESET=false
           if echo "$PR_LABELS" | grep -q '"QA Approved"'; then
             RESET=true
-          elif [ "$(gh api "repos/$REPO/commits/$HEAD/status" \
-              --jq '[.statuses[] | select(.context == "QA Gate")][0].state // ""')" = success ]; then
-            RESET=true
+          else
+            # A failed read can't rule out a stale success, so it resets too
+            # (pending on a head that had none is harmless; #14, #16).
+            GATE_STATE=$(gh api "repos/$REPO/commits/$HEAD/status" \
+              --jq '[.statuses[] | select(.context == "QA Gate")][0].state // ""') || GATE_STATE=unknown
+            case "$GATE_STATE" in
+              success|unknown) RESET=true ;;
+            esac
           fi
           GATE_FAILED=false
           if [ "$RESET" = true ]; then

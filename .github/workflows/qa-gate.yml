@@ -67,8 +67,10 @@ jobs:
             out=$(gh api "repos/$REPO/pulls/$PR" \
               --jq '[.head.sha, ([.labels[].name] | index("QA Approved") != null)] | @tsv') || return 1
             read -r HEAD APPROVED <<< "$out" || return 1
-            [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] || return 1
-            case "$APPROVED" in true|false) ;; *) return 1 ;; esac
+            if ! [[ "$HEAD" =~ ^[0-9a-f]{40}$ && "$APPROVED" =~ ^(true|false)$ ]]; then
+              echo "Unexpected answer reading PR #$PR: $out" >&2
+              return 1
+            fi
           }
 
           # A new commit can't have been approved yet (mcp-synology#217).
