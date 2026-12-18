@@ -21,6 +21,7 @@ import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 # For one server, start to exit. Generous: the first start may download the SDK.
@@ -54,17 +55,18 @@ DISCOVER = [
 
 
 class Server:
-    """`canary.py serve`, killed at DEADLINE. Its stderr goes to a file, so it can't
-    block on a full pipe that nobody reads."""
+    """`canary.py serve`, killed at DEADLINE. Output we don't read as it comes
+    (stderr, and stdout with --http) goes to a file, so it can't fill a pipe and
+    block the server."""
 
     def __init__(self, state: str, *args: str) -> None:
         self.timed_out = False
-        self._err = tempfile.TemporaryFile("w+")  # noqa: SIM115
+        self._out = tempfile.TemporaryFile("w+")  # noqa: SIM115
         self.proc = subprocess.Popen(
             ["uv", "run", "-q", str(ROOT / "canary.py"), "serve", *args],
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self._err,
+            stdout=self._out if "--http" in args else subprocess.PIPE,
+            stderr=self._out,
             text=True,
             env={**os.environ, "MCP_CANARY_STATE": state},
             # Its own process group: killing only `uv` would leave the server
@@ -84,19 +86,20 @@ class Server:
         except ProcessLookupError:
             pass
 
-    def stderr(self) -> str:
-        self._err.seek(0)
-        return self._err.read()
+    def output(self) -> str:
+        self._out.seek(0)
+        return self._out.read()
 
-    def fail(self, what: str) -> None:
-        why = f"no answer in {DEADLINE:g} s" if self.timed_out else "server exited"
-        sys.exit(f"{what}: {why}\n{self.stderr()}")
+    def fail(self, what: str, why: str = "server exited") -> NoReturn:
+        if self.timed_out:
+            why = f"no answer in {DEADLINE:g} s"
+        sys.exit(f"{what}: {why}\n{self.output()}")
 
     def close(self) -> None:
         self._timer.cancel()
         self.kill()
         self.proc.wait()
-        self._err.close()
+        self._out.close()
 
 
 @contextmanager
@@ -108,9 +111,9 @@ def serving(state: str, *args: str) -> Iterator[Server]:
         server.close()
 
 
-def result(message: dict, reply: dict) -> dict:
+def result(server: Server, message: dict, reply: dict) -> dict:
     if "result" not in reply:
-        sys.exit(f"{message['method']} failed: {reply}")
+        server.fail(message["method"], str(reply))
     return reply["result"]
 
 
@@ -128,15 +131,15 @@ def over_stdio(state: str, messages: list[dict]) -> tuple[dict, str]:
                 server.fail(message["method"])
             while "id" in message and message["id"] not in replies:
                 line = proc.stdout.readline()
-                if not line:
+                if not line.endswith("\n"):  # ended, perhaps mid-reply
                     server.fail(message["method"])
                 reply = json.loads(line)
                 if "id" in reply:
-                    replies[reply["id"]] = result(message, reply)
+                    replies[reply["id"]] = result(server, message, reply)
         proc.stdin.close()  # a client's goodbye: the server exits by itself
         if proc.wait() != 0:
             server.fail("exit after stdin closed")
-        return replies, server.stderr()
+        return replies, server.output()
 
 
 def over_http(state: str, messages: list[dict]) -> tuple[dict, str]:
@@ -146,6 +149,8 @@ def over_http(state: str, messages: list[dict]) -> tuple[dict, str]:
         port = s.getsockname()[1]
     replies: dict[int, dict] = {}
     session: dict[str, str] = {}
+    # No proxy: urllib would send even 127.0.0.1 through $http_proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with serving(state, "--http", f"127.0.0.1:{port}") as server:
         while True:  # until it listens
             try:
@@ -169,24 +174,24 @@ def over_http(state: str, messages: list[dict]) -> tuple[dict, str]:
                 f"http://127.0.0.1:{port}/mcp", json.dumps(message).encode(), headers
             )
             try:
-                with urllib.request.urlopen(request, timeout=DEADLINE) as response:
+                with opener.open(request, timeout=DEADLINE) as response:
                     if sid := response.headers.get("Mcp-Session-Id"):
                         session["Mcp-Session-Id"] = sid
                     body = response.read().decode()
             except urllib.error.HTTPError as e:
-                sys.exit(f"{message['method']}: HTTP {e.code} {e.read().decode()}")
-            except (OSError, http.client.HTTPException):
-                server.fail(message["method"])
+                server.fail(message["method"], f"HTTP {e.code} {e.read().decode()}")
+            except (OSError, http.client.HTTPException) as e:
+                server.fail(message["method"], f"connection failed: {e!r}")
             if "id" not in message:
                 continue
             # One JSON object, or an event stream with it on a `data:` line.
             lines = [x[5:] for x in body.splitlines() if x.startswith("data:")]
             for reply in (json.loads(x) for x in lines or [body] if x.strip()):
                 if reply.get("id") == message["id"]:
-                    replies[message["id"]] = result(message, reply)
+                    replies[message["id"]] = result(server, message, reply)
             if message["id"] not in replies:
-                sys.exit(f"{message['method']}: no reply in {body!r}")
-        return replies, server.stderr()
+                server.fail(message["method"], f"no reply in {body!r}")
+        return replies, server.output()
 
 
 def check_served(replies: dict) -> None:
@@ -227,12 +232,7 @@ for transport in (over_stdio, over_http):
 # A log that can't be written (here a folder where the file should be) must not
 # fail the requests: the log is a side channel, the instructions are the test.
 with tempfile.TemporaryDirectory() as state:
-    subprocess.run(
-        ["uv", "run", "-q", str(ROOT / "canary.py"), "--state", state, "new"],
-        stdout=subprocess.DEVNULL,
-        check=True,
-        timeout=DEADLINE,
-    )
+    over_stdio(state, [])  # makes a run
     run = next(Path(state, "runs").iterdir())
     (run / "traffic.jsonl").mkdir()
     replies, err = over_stdio(state, LEGACY)
