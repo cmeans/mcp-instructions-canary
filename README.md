@@ -79,7 +79,7 @@ canimcp instructions.delivered: partial
 ```
 
 - **Instructions** gives the window the cut falls in, `every marker word reached the model` (nothing cut, up to 33,000 characters), or `no marker word reached the model` (so fewer than 150 characters, if any).
-- **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above).
+- **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above). Then the model's own answer can settle it: if it names the canary's tools but finds no instructions for the server, the client delivered the tools and not the instructions, which is a `no` the grader can't confirm on its own.
 - **Tool description** reads the long tool's description the same way. "Not seen" can mean the client loads descriptions on demand rather than cuts them.
 - **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.
 - **No traffic logged** means this run's server logged nothing: the client didn't start it (check the path and restart the client), it uses another state folder (`MCP_CANARY_STATE`), or it couldn't write the log (see the client's MCP log).
@@ -92,6 +92,7 @@ The last line is the status for [canimcp](https://github.com/blues/canimcp)'s `i
 |---|---|---|---|---|---|
 | Claude Code | 2.1.349 | 2026-07-28 (`server/discover`) | first 4,096 characters, then `… [truncated]` | not measured | [cmeans/mcp-synology#965](https://github.com/cmeans/mcp-synology/issues/965) |
 | Claude Code | 2.1.352 | 2026-07-28 (`server/discover`) | first 4,096 to 4,119 characters | first 4,096 to 4,119 characters (with `--tools ""`) | this canary |
+| Claude desktop app, plain chat (Linux) | 19.28495.1 | 2025-11-25 (`initialize`) | none: the model listed the canary's tools by name, and other servers' instructions but not the canary's | not measured (the app loads tool descriptions on demand) | this canary |
 
 Measured another client? Open an issue with the client and its version, the platform, the `grade` output and the model's answer.
 
