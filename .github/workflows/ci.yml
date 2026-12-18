@@ -11,7 +11,6 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The smoke test reads the server's stdout with no deadline of its own.
     timeout-minutes: 10
     strategy:
       matrix:
