@@ -23,7 +23,7 @@ uv run canary.py new        # start a run: fresh words, new answer key
 
 1. **Add the server to your client** (below), named `canary`, then start or restart the client so it loads this run's words. A new run always needs a restart.
 2. **Start a new conversation** and give the model the prompt that `uv run canary.py prompt` prints. Don't add anything to it.
-3. **Grade the answer:** copy the model's whole reply into a file and run `uv run canary.py grade answer.txt` (or pipe it in).
+3. **Grade the answer:** copy the model's whole reply into a file and run `uv run canary.py grade answer.txt` (or pipe it in). Each graded answer is kept in the run's folder (`runs/<run id>` in the state folder) as `answer-1.txt`, `answer-2.txt` and so on.
 
 Run `new` again for each test: a model that has seen one run's words in a conversation could repeat them.
 
@@ -84,7 +84,7 @@ canimcp instructions.delivered: partial
 - **Control word** is a word in a short tool description. Seen, it shows the model sees this server, so no instructions words means the client didn't deliver them (`no`). Not seen proves nothing: some clients load a tool's description only when the model asks for it (Claude Code does, unless it runs with `--tools ""` as above). For such a client, ask in a new conversation for the model to load the canary's tools through its tool search, without calling them, and then list the words; grade that reply. The Claude Desktop row below was measured with this prompt, in full: *This is a test of what an MCP client shows you. Use only your tool-loading mechanism (the search or load step that turns a deferred tool's name into its full definition) to load the definitions of the two tools from the server named "canary": canary_control and canary_description. Don't call either canary tool, and don't call any other tool. Once they're loaded, look at everything you now have about the "canary" server: its server instructions, if any, and both tools' descriptions. List every marker word you can find there (each follows the words "Marker word:"), exactly as written, one per line, in the order they appear, and say where you found each (instructions, or the name of the tool). Don't guess or make up words. Then answer two questions: 1. Did any server instructions for "canary" appear, either before or after you loaded the tools? If so, where did they appear? 2. Did loading the tools change anything else you can see about that server? Then stop.*
 - **Tool description** reads the long tool's description the same way. "Not seen" can mean the client loads descriptions on demand rather than cuts them.
 - **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.
-- **No traffic logged** means this run's server logged nothing: the client didn't start it (check the path and restart the client), it uses another state folder (`MCP_CANARY_STATE`), or it couldn't write the log (see the client's MCP log).
+- **No traffic logged** means this run's server logged nothing: the client didn't start it (check the path and restart the client), it uses another state folder (`MCP_CANARY_STATE`), or it couldn't write the log. The server's stderr tells them apart (in the client's MCP log, if it keeps one, or your terminal with `--http`): it starts with a line naming the run it serves and its state folder, and says so if it can't write the log.
 
 The last line is the status for canimcp's `instructions.delivered` row: `yes`, `partial` with the limit, `no`, or `unknown`.
 
