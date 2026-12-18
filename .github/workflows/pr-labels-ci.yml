@@ -27,6 +27,7 @@ permissions: {}
 
 jobs:
   # CI passed: Awaiting CI -> Ready for QA. CI failed: Awaiting CI -> CI Failed.
+  # Skips a draft PR (pr-labels.yml settles it when it's marked ready, #6).
   # Skips a PR with Dev Active (dev isn't done; on-unlabel in pr-labels.yml
   # takes over). A canceled, timed-out or approval-waiting run changes nothing:
   # the PR stays at Awaiting CI until CI is re-run.
@@ -63,6 +64,11 @@ jobs:
 
           if [ -z "$PR" ]; then
             echo "No open PR has this run's head commit — exiting"
+            exit 0
+          fi
+
+          if [ "$(gh pr view "$PR" --repo "$REPO" --json isDraft --jq .isDraft)" != false ]; then
+            echo "Draft PR (or its state couldn't be read) — skipping"
             exit 0
           fi
 

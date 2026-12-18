@@ -1,11 +1,17 @@
 name: PR Label Automation
 
-# Handles label transitions triggered by PR events (push, label, unlabel).
+# Handles label transitions triggered by PR events (push, label, unlabel,
+# draft and ready for review).
 # Labeling on CI completion lives in pr-labels-ci.yml (separate workflow_run
 # trigger). Adapted from cmeans/mcp-clipboard and cmeans/mcp-synology.
 #
 # NOTE: on-unlabel reads the CI workflow by file name (ci.yml). If it is ever
 # renamed, update it here and the workflow name in pr-labels-ci.yml.
+#
+# Draft PRs: no job here touches a draft's labels (CI still runs on it), except
+# that converting a PR to draft removes Ready for QA. Marking it ready for
+# review resets its labels as a push does, then settles them from the head
+# commit's CI run (#6).
 #
 # Fork PRs get a read-only token on pull_request events, so every job here
 # skips them rather than fail. pr-labels-ci.yml moves a fork's PR only once a
@@ -13,29 +19,33 @@ name: PR Label Automation
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, labeled, unlabeled]
+    types: [opened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]
 
 permissions:
   pull-requests: write
 
 jobs:
-  # When a PR is opened or new commits are pushed, reset to Awaiting CI.
-  # Removes stale QA/workflow labels. Keeps Dev Active if present (coexists
+  # When a PR is opened, new commits are pushed or a draft is marked ready,
+  # reset to Awaiting CI (not on a draft: see the header). Removes stale
+  # QA/workflow labels. Keeps Dev Active if present (coexists
   # with Awaiting CI: dev is still working, CI runs but won't promote).
   on-push:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
-      && (github.event.action == 'opened' || github.event.action == 'synchronize')
+      && !github.event.pull_request.draft
+      && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
       statuses: write  # QA Gate reset, below
+      actions: read  # ready for review: the head commit's CI run
     steps:
       - name: Reset labels on new push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          ACTION: ${{ github.event.action }}
         run: |
           # Read now, not from the event: adding Dev Active just before a push
           # removes Awaiting CI in on-label while this runs, and the event's
@@ -105,10 +115,34 @@ jobs:
             gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
           fi
 
+          # Marked ready: CI ran while it was a draft and changed no labels, so
+          # settle them from the head commit's newest CI run. Running or not
+          # started: it stays at Awaiting CI, and pr-labels-ci.yml settles it.
+          # Dev Active: removing it settles the PR (on-unlabel).
+          if [ "$ACTION" = ready_for_review ] && ! echo "$PR_LABELS" | grep -q '"Dev Active"'; then
+            CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD&event=pull_request" \
+              --jq '.workflow_runs[0].conclusion // empty')
+            case "$CI_CONCLUSION" in
+              success)
+                gh pr edit "$PR" --repo "$REPO" --remove-label "Awaiting CI"
+                gh pr edit "$PR" --repo "$REPO" --add-label "Ready for QA"
+                ;;
+              failure)
+                gh pr edit "$PR" --repo "$REPO" --remove-label "Awaiting CI"
+                gh pr edit "$PR" --repo "$REPO" --add-label "CI Failed"
+                ;;
+            esac
+          fi
+
           # If QA was actively reviewing, notify via comment
           if [ "$HAD_QA_ACTIVE" = true ]; then
+            if [ "$ACTION" = ready_for_review ]; then
+              WHAT="Marked ready for review after being a draft"
+            else
+              WHAT="New commits pushed"
+            fi
             gh pr comment "$PR" --repo "$REPO" \
-              --body "New commits pushed while QA was active. QA review invalidated — resetting to Awaiting CI."
+              --body "$WHAT while QA was active. QA review invalidated — labels reset."
           fi
 
           # Fail last, so the labels and the comment above still happen; re-run
@@ -125,6 +159,7 @@ jobs:
   on-unlabel:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
       && github.event.action == 'unlabeled'
       && github.event.label.name == 'Dev Active'
     runs-on: ubuntu-latest
@@ -140,7 +175,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # A push since this event moved the head: on-push has reset the
-          # labels, and the new commit's CI run settles them.
+          # labels (or, on a draft, marking it ready will), and the new
+          # commit's CI run settles them.
           CUR_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
           if [ "$CUR_SHA" != "$HEAD_SHA" ]; then
             echo "Head moved to $CUR_SHA — leaving the labels to its CI run"
@@ -181,11 +217,28 @@ jobs:
               ;;
           esac
 
+  # A PR converted back to draft isn't ready for QA. Only Ready for QA is
+  # removed; any other label stays as it was.
+  on-draft:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.action == 'converted_to_draft'
+      && contains(github.event.pull_request.labels.*.name, 'Ready for QA')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove Ready for QA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: gh pr edit "$PR" --repo "$REPO" --remove-label "Ready for QA"
+
   # When a workflow label is added, clean up labels that no longer apply.
   # Only runs for labels that have cleanup rules.
   on-label:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
       && github.event.action == 'labeled'
       && contains(fromJSON('["Ready for QA","QA Active","Dev Active","Ready for QA Signoff","QA Failed","QA Approved"]'), github.event.label.name)
     runs-on: ubuntu-latest
