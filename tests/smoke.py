@@ -79,6 +79,8 @@ with tempfile.TemporaryDirectory() as state:
     log = next(Path(state, "runs").iterdir()) / "traffic.jsonl"
     first = json.loads(log.read_text().splitlines()[0])
     assert first["method"] == "initialize" and first["protocol"] == "2025-06-18", first
+    # grade's handshake line quotes this; middleware changes could lose it.
+    assert first["client"] == "smoke 1", first
 
 # A log that can't be written (here a folder where the file should be) must not
 # fail the requests: the log is a side channel, the instructions are the test.

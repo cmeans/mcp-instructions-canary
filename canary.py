@@ -371,8 +371,11 @@ def serve(state: Path, name: str, http: tuple[str, int] | None) -> None:
         instructions=instructions_text(key),
         version=VERSION,
         # mcp 2.3 marks `middleware` provisional ("may change in a 2.x minor
-        # release"), so the script pins mcp to 2.3.x. CI's weekly run tries
-        # the newest 2.x; move the pin up once it passes.
+        # release"), so the script pins mcp to 2.3.x. CI's newest-sdk job tries
+        # the newest 2.x weekly; move the pin up once it passes (that job
+        # rewrites any upper bound, so it needs no edit). To try it locally,
+        # change the pin and run with `uv run --upgrade`: uv reuses a cached
+        # environment that still fits.
         middleware=[record],
     )
 
