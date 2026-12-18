@@ -1,6 +1,7 @@
 name: PR Label Automation
 
-# Handles label transitions triggered by PR events (push, label, unlabel).
+# Handles label transitions triggered by PR events (push, label, unlabel,
+# draft and ready for review).
 # Labeling on CI completion lives in pr-labels-ci.yml (separate workflow_run
 # trigger). Adapted from cmeans/mcp-clipboard and cmeans/mcp-synology.
 #
@@ -9,8 +10,8 @@ name: PR Label Automation
 #
 # Draft PRs: no job here touches a draft's labels (CI still runs on it), except
 # that converting a PR to draft removes Ready for QA. Marking it ready for
-# review settles its labels from the head commit's CI run, as removing Dev
-# Active does (#6).
+# review resets its labels as a push does, then settles them from the head
+# commit's CI run (#6).
 #
 # Fork PRs get a read-only token on pull_request events, so every job here
 # skips them rather than fail. pr-labels-ci.yml moves a fork's PR only once a
@@ -24,24 +25,27 @@ permissions:
   pull-requests: write
 
 jobs:
-  # When a PR is opened or new commits are pushed, reset to Awaiting CI.
-  # Removes stale QA/workflow labels. Keeps Dev Active if present (coexists
+  # When a PR is opened, new commits are pushed or a draft is marked ready,
+  # reset to Awaiting CI (not on a draft: see the header). Removes stale
+  # QA/workflow labels. Keeps Dev Active if present (coexists
   # with Awaiting CI: dev is still working, CI runs but won't promote).
   on-push:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
       && !github.event.pull_request.draft
-      && (github.event.action == 'opened' || github.event.action == 'synchronize')
+      && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
       statuses: write  # QA Gate reset, below
+      actions: read  # ready for review: the head commit's CI run
     steps:
       - name: Reset labels on new push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          ACTION: ${{ github.event.action }}
         run: |
           # Read now, not from the event: adding Dev Active just before a push
           # removes Awaiting CI in on-label while this runs, and the event's
@@ -111,10 +115,34 @@ jobs:
             gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
           fi
 
+          # Marked ready: CI ran while it was a draft and changed no labels, so
+          # settle them from the head commit's newest CI run. Running or not
+          # started: it stays at Awaiting CI, and pr-labels-ci.yml settles it.
+          # Dev Active: removing it settles the PR (on-unlabel).
+          if [ "$ACTION" = ready_for_review ] && ! echo "$PR_LABELS" | grep -q '"Dev Active"'; then
+            CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD&event=pull_request" \
+              --jq '.workflow_runs[0].conclusion // empty')
+            case "$CI_CONCLUSION" in
+              success)
+                gh pr edit "$PR" --repo "$REPO" --remove-label "Awaiting CI"
+                gh pr edit "$PR" --repo "$REPO" --add-label "Ready for QA"
+                ;;
+              failure)
+                gh pr edit "$PR" --repo "$REPO" --remove-label "Awaiting CI"
+                gh pr edit "$PR" --repo "$REPO" --add-label "CI Failed"
+                ;;
+            esac
+          fi
+
           # If QA was actively reviewing, notify via comment
           if [ "$HAD_QA_ACTIVE" = true ]; then
+            if [ "$ACTION" = ready_for_review ]; then
+              WHAT="Marked ready for review after being a draft"
+            else
+              WHAT="New commits pushed"
+            fi
             gh pr comment "$PR" --repo "$REPO" \
-              --body "New commits pushed while QA was active. QA review invalidated — resetting to Awaiting CI."
+              --body "$WHAT while QA was active. QA review invalidated — labels reset."
           fi
 
           # Fail last, so the labels and the comment above still happen; re-run
@@ -124,8 +152,7 @@ jobs:
             exit 1
           fi
 
-  # When Dev Active is removed by hand, or a draft is marked ready for review,
-  # check the head commit's CI run.
+  # When Dev Active is removed by hand, check the head commit's CI run.
   # Passed: promote straight to Ready for QA. Failed: CI Failed. Anything else:
   # Awaiting CI (see the last case below). Nothing changes if the head
   # moved or Dev Active was added back meanwhile.
@@ -133,14 +160,14 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
       && !github.event.pull_request.draft
-      && (github.event.action == 'ready_for_review'
-          || (github.event.action == 'unlabeled' && github.event.label.name == 'Dev Active'))
+      && github.event.action == 'unlabeled'
+      && github.event.label.name == 'Dev Active'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
       actions: read
     steps:
-      - name: Transition after Dev Active removed or ready for review
+      - name: Transition after Dev Active removed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
@@ -148,7 +175,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # A push since this event moved the head: on-push has reset the
-          # labels, and the new commit's CI run settles them.
+          # labels (or, on a draft, marking it ready will), and the new
+          # commit's CI run settles them.
           CUR_SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
           if [ "$CUR_SHA" != "$HEAD_SHA" ]; then
             echo "Head moved to $CUR_SHA — leaving the labels to its CI run"
