@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mcp>=2.3,<3"]
+# dependencies = ["mcp>=2.3,<2.4"]
 # ///
 """mcp-instructions-canary: how much of a server's instructions reaches the model?
 
@@ -370,6 +370,12 @@ def serve(state: Path, name: str, http: tuple[str, int] | None) -> None:
         name=name,
         instructions=instructions_text(key),
         version=VERSION,
+        # mcp 2.3 marks `middleware` provisional ("may change in a 2.x minor
+        # release"), so the script pins mcp to 2.3.x. CI's newest-sdk job tries
+        # the newest 2.x weekly; move the pin up once it passes (that job
+        # rewrites any upper bound, so it needs no edit). To try it locally,
+        # change the pin and run with `uv run --upgrade`: uv reuses a cached
+        # environment that still fits.
         middleware=[record],
     )
 
