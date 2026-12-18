@@ -7,13 +7,17 @@ name: PR Label Automation
 # NOTE: on-unlabel reads the CI workflow by file name (ci.yml). If it is ever
 # renamed, update it here and the workflow name in pr-labels-ci.yml.
 #
+# Draft PRs: no job here touches a draft's labels (CI still runs on it). Marking
+# it ready for review settles its labels from the head commit's CI run, as
+# removing Dev Active does (#6).
+#
 # Fork PRs get a read-only token on pull_request events, so every job here
 # skips them rather than fail. pr-labels-ci.yml moves a fork's PR only once a
 # maintainer has added Awaiting CI by hand.
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, labeled, unlabeled]
+    types: [opened, synchronize, labeled, unlabeled, ready_for_review]
 
 permissions:
   pull-requests: write
@@ -25,6 +29,7 @@ jobs:
   on-push:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
       && (github.event.action == 'opened' || github.event.action == 'synchronize')
     runs-on: ubuntu-latest
     permissions:
@@ -118,21 +123,23 @@ jobs:
             exit 1
           fi
 
-  # When Dev Active is removed by hand, check the head commit's CI run.
+  # When Dev Active is removed by hand, or a draft is marked ready for review,
+  # check the head commit's CI run.
   # Passed: promote straight to Ready for QA. Failed: CI Failed. Anything else:
   # Awaiting CI (see the last case below). Nothing changes if the head
   # moved or Dev Active was added back meanwhile.
   on-unlabel:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.action == 'unlabeled'
-      && github.event.label.name == 'Dev Active'
+      && !github.event.pull_request.draft
+      && (github.event.action == 'ready_for_review'
+          || (github.event.action == 'unlabeled' && github.event.label.name == 'Dev Active'))
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
       actions: read
     steps:
-      - name: Transition after Dev Active removed
+      - name: Transition after Dev Active removed or ready for review
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
@@ -186,6 +193,7 @@ jobs:
   on-label:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
       && github.event.action == 'labeled'
       && contains(fromJSON('["Ready for QA","QA Active","Dev Active","Ready for QA Signoff","QA Failed","QA Approved"]'), github.event.label.name)
     runs-on: ubuntu-latest
