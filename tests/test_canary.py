@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import itertools
 import json
 import sys
@@ -222,12 +223,15 @@ def test_an_empty_or_unreadable_log_reads_as_no_traffic(tmp_path: Path) -> None:
     assert "No traffic logged" in canary.traffic_summary(tmp_path)[0]
 
 
+def _refuse(*args: object) -> None:
+    raise PermissionError("no")
+
+
 def test_grade_still_grades_when_it_cant_save_the_answer(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     canary.main(["--state", str(tmp_path), "new"])
-    run = tmp_path / "runs" / (tmp_path / "current").read_text()
-    (run / "answer.txt").mkdir()  # can't be written as a file
+    monkeypatch.setattr(canary, "save_answer", _refuse)
     answer = tmp_path / "a.txt"
     answer.write_text("nothing \u2192 here", encoding="utf-8")
     canary.main(["--state", str(tmp_path), "grade", str(answer)])
@@ -242,3 +246,127 @@ def test_grade_exits_cleanly_on_truncated_utf16(tmp_path: Path) -> None:
     answer.write_bytes(b"\xff\xfeM\x00a")
     with pytest.raises(SystemExit, match="Can't read the answer file"):
         canary.main(["--state", str(tmp_path), "grade", str(answer)])
+
+
+def test_grade_keeps_every_answer(tmp_path: Path) -> None:
+    key = canary.save_new_run(tmp_path)
+    answer = tmp_path / "a.txt"
+    for text in ("first", "second"):
+        answer.write_text(text)
+        canary.main(["--state", str(tmp_path), "grade", str(answer)])
+    run = tmp_path / "runs" / key.run_id
+    assert (run / "answer-1.txt").read_text() == "first"
+    assert (run / "answer-2.txt").read_text() == "second"
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    ["", "{", "[]", "{}", '{"run_id": "x"}', b"\xff\xfe"],
+)
+@pytest.mark.parametrize("command", ["grade", "show"])
+def test_a_damaged_key_exits_cleanly(
+    tmp_path: Path, damaged: str | bytes, command: str
+) -> None:
+    key = canary.save_new_run(tmp_path)
+    path = tmp_path / "runs" / key.run_id / "key.json"
+    path.write_bytes(damaged if isinstance(damaged, bytes) else damaged.encode())
+    with pytest.raises(SystemExit, match=r"key is damaged .*key\.json.*canary\.py new"):
+        canary.main(["--state", str(tmp_path), command])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"instructions": []},
+        {"instructions": {}},
+        {"description": {}},
+        {"instructions": {"5": "x"}},  # doesn't fit at its position
+        {"description": {"150": "x" * 200}},
+        {"control": ["x"]},
+    ],
+)
+def test_a_key_that_cant_be_served_is_damaged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: dict
+) -> None:
+    key = canary.save_new_run(tmp_path)
+    path = tmp_path / "runs" / key.run_id / "key.json"
+    path.write_text(json.dumps({**json.loads(key.to_json()), **change}))
+    with pytest.raises(SystemExit, match="key is damaged"):
+        canary.run_to_serve(tmp_path)
+    assert "serving" not in capsys.readouterr().err
+
+
+def test_a_state_folder_that_cant_be_created_exits_cleanly(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("")
+    state = tmp_path / "file" / "state"  # its parent is a file
+    with pytest.raises(SystemExit, match="Can't write a run to the state folder"):
+        canary.main(["--state", str(state), "new"])
+    with pytest.raises(SystemExit, match="No run yet"):
+        canary.main(["--state", str(state), "show"])
+
+
+def test_an_unreadable_current_run_exits_cleanly(tmp_path: Path) -> None:
+    show = ["--state", str(tmp_path), "show"]
+    key = canary.save_new_run(tmp_path)
+    path = tmp_path / "runs" / key.run_id / "key.json"
+    path.unlink()
+    path.mkdir()  # can't be read as a file
+    with pytest.raises(SystemExit, match=r"Can't read .*key\.json.*permissions"):
+        canary.main(show)
+    (tmp_path / "current").write_bytes(b"\xff\xfe")
+    with pytest.raises(SystemExit, match=r"current is damaged: run `canary\.py new`"):
+        canary.main(show)
+    (tmp_path / "current").unlink()
+    (tmp_path / "current").mkdir()
+    with pytest.raises(SystemExit, match=r"Can't read .*current.*permissions"):
+        canary.main(show)
+
+
+def test_serve_says_which_run_and_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key, _ = canary.run_to_serve(tmp_path)
+    line = f"canary: serving run {key.run_id}"
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", f"{line} (new run) from {tmp_path}\n")
+    assert canary.run_to_serve(tmp_path)[0] == key
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", f"{line} from {tmp_path}\n")
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_grade_says_how_to_end_a_pasted_answer(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    terminal: bool,
+) -> None:
+    canary.save_new_run(tmp_path)
+    stdin = io.TextIOWrapper(io.BytesIO(b"nothing"))
+    monkeypatch.setattr(stdin, "isatty", lambda: terminal, raising=False)
+    monkeypatch.setattr(sys, "stdin", stdin)
+    canary.main(["--state", str(tmp_path), "grade"])
+    assert ("Ctrl-D" in capsys.readouterr().err) is terminal
+
+
+def test_grade_decodes_a_piped_answer_like_a_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = canary.save_new_run(tmp_path)
+    piped = io.TextIOWrapper(io.BytesIO(key.control.encode("utf-16")))
+    monkeypatch.setattr(sys, "stdin", piped)
+    canary.main(["--state", str(tmp_path), "grade"])
+    assert "Control word: seen" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\xff\xfea")))
+    with pytest.raises(SystemExit, match="Can't read the answer: "):
+        canary.main(["--state", str(tmp_path), "grade"])
+
+
+def test_a_log_line_that_isnt_an_object_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / "traffic.jsonl").write_text('[]\n5\n{"method": "ping"}\n')
+    assert canary.traffic_summary(tmp_path) == ["ping  protocol -  client -  (1x)"]
+
+
+def test_an_unknown_user_in_the_state_folder_exits_cleanly() -> None:
+    with pytest.raises(SystemExit, match="Can't use the state folder ~nosuchuser/x"):
+        canary.main(["--state", "~nosuchuser/x", "new"])
