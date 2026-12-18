@@ -7,9 +7,10 @@ name: PR Label Automation
 # NOTE: on-unlabel reads the CI workflow by file name (ci.yml). If it is ever
 # renamed, update it here and the workflow name in pr-labels-ci.yml.
 #
-# Draft PRs: no job here touches a draft's labels (CI still runs on it). Marking
-# it ready for review settles its labels from the head commit's CI run, as
-# removing Dev Active does (#6).
+# Draft PRs: no job here touches a draft's labels (CI still runs on it), except
+# that converting a PR to draft removes Ready for QA. Marking it ready for
+# review settles its labels from the head commit's CI run, as removing Dev
+# Active does (#6).
 #
 # Fork PRs get a read-only token on pull_request events, so every job here
 # skips them rather than fail. pr-labels-ci.yml moves a fork's PR only once a
@@ -17,7 +18,7 @@ name: PR Label Automation
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]
 
 permissions:
   pull-requests: write
@@ -187,6 +188,22 @@ jobs:
               has "Awaiting CI" || gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
               ;;
           esac
+
+  # A PR converted back to draft isn't ready for QA. Only Ready for QA is
+  # removed; any other label stays as it was.
+  on-draft:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.action == 'converted_to_draft'
+      && contains(github.event.pull_request.labels.*.name, 'Ready for QA')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove Ready for QA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: gh pr edit "$PR" --repo "$REPO" --remove-label "Ready for QA"
 
   # When a workflow label is added, clean up labels that no longer apply.
   # Only runs for labels that have cleanup rules.
