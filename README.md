@@ -2,6 +2,8 @@
 
 How much of an MCP server's `instructions` reaches the model? Clients differ: some pass all of it, some cut it short without saying so, and some drop it. The only way to know is to ask the model what it can see.
 
+It was built to fill one row of [canimcp](https://canimcp.dev), the caniuse-style matrix of which MCP features each client supports: `instructions.delivered`, "Server instructions reach the model" (proposed in [blues/canimcp#37](https://github.com/blues/canimcp/issues/37), added in [#40](https://github.com/blues/canimcp/pull/40)). Server authors can't learn this from the spec, which sets no limit, so each client's cut has to be measured. Measure a client here, then send the result to canimcp ([below](#send-the-result-to-canimcp)).
+
 This is a tiny MCP server built for that question. Its instructions (33,000 characters) and one tool's description (10,240 characters) hold made-up marker words at known character positions, with filler between them. You ask the model to list the words it can see, and `grade` turns its answer into the length the client delivered.
 
 - **Fresh words for every run.** Each run makes up new words, so no model can know them in advance and a guess can't match. The answer key stays on your machine, in a folder the server never sends to the client. A client with its own file tools could still read it, so keep them out of the test (below).
@@ -84,9 +86,23 @@ canimcp instructions.delivered: partial
 - **Words seen after a missing one** means the model skipped a word, not that the client cut there: ask again, or start a new run.
 - **No traffic logged** means this run's server logged nothing: the client didn't start it (check the path and restart the client), it uses another state folder (`MCP_CANARY_STATE`), or it couldn't write the log (see the client's MCP log).
 
-The last line is the status for [canimcp](https://github.com/blues/canimcp)'s `instructions.delivered` row: `yes`, `partial` with the limit, `no`, or `unknown`.
+The last line is the status for canimcp's `instructions.delivered` row: `yes`, `partial` with the limit, `no`, or `unknown`.
+
+## Send the result to canimcp
+
+[canimcp.dev](https://canimcp.dev) is where server authors look this up, so a result belongs there. File a [client support report](https://github.com/blues/canimcp/issues/new?template=client-support-report.yml); a bot turns it into a pull request for canimcp's maintainers to review.
+
+- **Client ID:** the client's existing id in canimcp's [`data/clients/`](https://github.com/blues/canimcp/tree/main/data/clients) (for example `claude-code`), so the cell lands on the right row.
+- **Feature IDs:** `instructions.delivered`.
+- **Support status** and **Notes:** the `canimcp` line at the end of `grade`'s output, and its `notes:` line when there is one. Add the handshake line (protocol and client version) to the notes.
+- **Source URL:** a public page with the `grade` output and the model's answer, such as an issue in this repo.
+- **Version tested:** the client's version.
+
+With `unknown`, there's nothing to report yet: find out why first (see the bullets above).
 
 ## Results so far
+
+Runs made with this canary. [canimcp.dev](https://canimcp.dev) has the current matrix.
 
 | Client | Version | Protocol | Instructions delivered | Tool description delivered | Source |
 |---|---|---|---|---|---|
@@ -94,7 +110,7 @@ The last line is the status for [canimcp](https://github.com/blues/canimcp)'s `i
 | Claude Code | 2.1.352 | 2026-07-28 (`server/discover`) | first 4,096 to 4,119 characters | first 4,096 to 4,119 characters (with `--tools ""`) | this canary |
 | Claude Desktop, chat (Linux) | 19.28495.1 | 2025-11-25 (`initialize`) | none seen: the model had the canary's tools by name only (as `mcp__remote-devices__canary__*`), and saw instructions only from servers the app itself provides | not measured: the model was shown tool names only, with descriptions loaded on demand | this canary |
 
-Measured another client? Open an issue with the client and its version, the platform, the `grade` output and the model's answer.
+Measured another client? [Send it to canimcp](#send-the-result-to-canimcp), and open an issue here with the client and its version, the platform, the `grade` output and the model's answer, so it can join this table (the issue can be the report's source URL).
 
 ## Limits
 
