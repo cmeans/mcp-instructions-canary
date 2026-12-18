@@ -22,7 +22,8 @@ name: QA Gate
 # again after posting.
 #
 # Fork PRs get a read-only token, so the job skips them (as pr-labels.yml
-# does) and the required check stays missing until a maintainer handles it.
+# does) and the required check stays missing until a maintainer posts it by
+# hand or bypasses the ruleset.
 on:
   pull_request:
     branches: [main]
@@ -92,8 +93,12 @@ jobs:
             fi
             post success "QA testing completed"
             # Runs can overlap: if the label came off or a commit landed while
-            # this one ran, take the success back.
-            read -r HEAD APPROVED < <(live)
+            # this one ran, take the success back. A failed read takes it back
+            # too (and fails the run), since nothing else would.
+            if ! read -r HEAD APPROVED < <(live); then
+              post pending "$PENDING"
+              exit 1
+            fi
             if [ "$HEAD" != "$EVENT_SHA" ] || [ "$APPROVED" != "true" ]; then
               post pending "$PENDING"
             fi
