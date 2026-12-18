@@ -6,7 +6,8 @@ name: QA Gate
 # gate. Only the maintainer applies QA Approved by convention; this workflow
 # doesn't check who added it (the ruleset's required approval still applies).
 # Copied from cmeans/mcp-synology (with its #217 fix: a new commit always
-# resets it), plus a fail-closed path for the label's removal.
+# resets it), plus: only adding QA Approved posts success (mcp-synology#646),
+# and the label's removal fails closed.
 #
 # Fork PRs get a read-only token, so the status can't be posted for them;
 # the required check then stays missing until a maintainer handles the PR.
@@ -22,8 +23,8 @@ permissions:
 jobs:
   qa-approved:
     runs-on: ubuntu-latest
-    # Quick label changes queue up rather than race: each run reads the live
-    # state, so the last one posts the final answer.
+    # Runs for one PR don't overlap: a newer queued run replaces an older one
+    # that hasn't started, and each reads the live state.
     concurrency:
       group: qa-gate-${{ github.event.pull_request.number }}
       cancel-in-progress: false
@@ -64,7 +65,7 @@ jobs:
             exit 0
           fi
 
-          # labeled / other unlabeled: decide from the PR as it is now, not the event payload.
+          # Other label events: read the PR as it is now, not the event payload.
           read -r HEAD APPROVED < <(gh api "repos/$REPO/pulls/$PR" \
             --jq '[.head.sha, ([.labels[].name] | index("QA Approved") != null)] | @tsv')
           if [ "$HEAD" != "$EVENT_SHA" ]; then
@@ -72,8 +73,15 @@ jobs:
             echo "Stale event: $EVENT_SHA is no longer the head ($HEAD); not changing QA Gate"
             exit 0
           fi
-          if [ "$APPROVED" = "true" ]; then
+          # Only adding QA Approved itself may post success. Right after a push,
+          # QA Approved is still on the PR until pr-labels.yml removes it, so an
+          # unrelated label event in that window must not read it as approval of
+          # the new commit (mcp-synology#646). Another label event can only make
+          # the gate stricter, and leaves a real approval alone.
+          if [ "$APPROVED" != "true" ]; then
+            post pending "$PENDING"
+          elif [ "$ACTION" = labeled ] && [ "$LABEL" = "QA Approved" ]; then
             post success "QA testing completed"
           else
-            post pending "$PENDING"
+            echo "QA Approved present, but this $ACTION event is for '$LABEL'; not changing QA Gate"
           fi
