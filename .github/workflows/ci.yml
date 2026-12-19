@@ -3,13 +3,23 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, unlabeled]
   schedule:
     - cron: "17 14 * * 1"  # Mondays: try the newest mcp 2.x (job newest-sdk)
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  # Dev Active on a PR means Dev is still working: no tests until it comes off.
+  # Removing it starts them; removing any other label starts a run that skips.
+  # A skipped job reports as "test", not "test (3.11)", so it can't satisfy the
+  # required checks.
   test:
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.action == 'unlabeled' && github.event.label.name == 'Dev Active')
+      || (github.event.action != 'unlabeled'
+          && !contains(github.event.pull_request.labels.*.name, 'Dev Active'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:

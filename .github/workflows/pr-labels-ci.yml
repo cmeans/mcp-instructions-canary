@@ -29,8 +29,9 @@ jobs:
   # CI passed: Awaiting CI -> Ready for QA. CI failed: Awaiting CI -> CI Failed.
   # Skips a draft PR (pr-labels.yml settles it when it's marked ready, #6).
   # Skips a PR with Dev Active (dev isn't done; on-unlabel in pr-labels.yml
-  # takes over). A canceled, timed-out or approval-waiting run changes nothing:
-  # the PR stays at Awaiting CI until CI is re-run.
+  # takes over). A skipped run (ci.yml: Dev Active, or another label removed)
+  # changes nothing, nor does a canceled, timed-out or approval-waiting one: the
+  # PR stays at Awaiting CI until CI is re-run.
   on-ci-complete:
     if: >-
       github.event_name == 'workflow_run'

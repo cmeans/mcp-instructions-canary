@@ -27,8 +27,8 @@ permissions:
 jobs:
   # When a PR is opened, new commits are pushed or a draft is marked ready,
   # reset to Awaiting CI (not on a draft: see the header). Removes stale
-  # QA/workflow labels. Keeps Dev Active if present (coexists
-  # with Awaiting CI: dev is still working, CI runs but won't promote).
+  # QA/workflow labels. With Dev Active on, the PR isn't ready: it keeps that
+  # label alone, and ci.yml runs no tests until it's removed.
   on-push:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
@@ -109,9 +109,9 @@ jobs:
             done
           fi
 
-          # Add Awaiting CI (unless already present).
-          # Dev Active is NOT removed: it coexists with Awaiting CI.
-          if ! echo "$PR_LABELS" | grep -q '"Awaiting CI"'; then
+          # Add Awaiting CI (unless already present, or Dev Active is on:
+          # removing that starts CI, and on-unlabel adds Awaiting CI).
+          if ! echo "$PR_LABELS" | grep -qE '"(Awaiting CI|Dev Active)"'; then
             gh pr edit "$PR" --repo "$REPO" --add-label "Awaiting CI"
           fi
 
@@ -120,8 +120,8 @@ jobs:
           # started: it stays at Awaiting CI, and pr-labels-ci.yml settles it.
           # Dev Active: removing it settles the PR (on-unlabel).
           if [ "$ACTION" = ready_for_review ] && ! echo "$PR_LABELS" | grep -q '"Dev Active"'; then
-            CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD&event=pull_request" \
-              --jq '.workflow_runs[0].conclusion // empty')
+            CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD&event=pull_request&per_page=100" \
+              --jq '[.workflow_runs[] | select(.conclusion != "skipped")][0].conclusion // empty')
             case "$CI_CONCLUSION" in
               success)
                 gh pr edit "$PR" --repo "$REPO" --remove-label "Awaiting CI"
@@ -152,10 +152,10 @@ jobs:
             exit 1
           fi
 
-  # When Dev Active is removed by hand, check the head commit's CI run.
-  # Passed: promote straight to Ready for QA. Failed: CI Failed. Anything else:
-  # Awaiting CI (see the last case below). Nothing changes if the head
-  # moved or Dev Active was added back meanwhile.
+  # When Dev Active is removed by hand, ci.yml starts the tests. Usually that
+  # run isn't done yet: Awaiting CI (see the last case below). If the head
+  # commit already has a result: Ready for QA or CI Failed. Nothing changes if
+  # the head moved or Dev Active was added back meanwhile.
   on-unlabel:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
@@ -189,10 +189,11 @@ jobs:
             exit 0
           fi
 
-          # Newest pull_request run of CI on the head commit. A run still in
-          # progress has no conclusion yet (empty).
-          CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request" \
-            --jq '.workflow_runs[0].conclusion // empty')
+          # Newest pull_request run of CI on the head commit, leaving out runs
+          # whose tests were skipped (ci.yml). A run still in progress has no
+          # conclusion yet (empty).
+          CI_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" \
+            --jq '[.workflow_runs[] | select(.conclusion != "skipped")][0].conclusion // empty')
 
           has() { echo "$LABELS" | grep -qx "$1"; }
 
