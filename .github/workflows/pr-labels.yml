@@ -8,7 +8,7 @@ name: PR Label Automation
 # NOTE: on-unlabel reads the CI workflow by file name (ci.yml). If it is ever
 # renamed, update it here and the workflow name in pr-labels-ci.yml.
 #
-# Draft PRs: no job here touches a draft's labels (CI still runs on it), except
+# Draft PRs: no job here touches a draft's labels (CI still runs on it, unless Dev Active is on), except
 # that converting a PR to draft removes Ready for QA. Marking it ready for
 # review resets its labels as a push does, then settles them from the head
 # commit's CI run (#6).
@@ -28,7 +28,7 @@ jobs:
   # When a PR is opened, new commits are pushed or a draft is marked ready,
   # reset to Awaiting CI (not on a draft: see the header). Removes stale
   # QA/workflow labels. With Dev Active on, the PR isn't ready: it keeps that
-  # label alone, and ci.yml runs no tests until it's removed.
+  # label and gets no Awaiting CI, and ci.yml runs no tests until it's removed.
   on-push:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
@@ -153,9 +153,9 @@ jobs:
           fi
 
   # When Dev Active is removed by hand, ci.yml starts the tests. Usually that
-  # run isn't done yet: Awaiting CI (see the last case below). If the head
-  # commit already has a result: Ready for QA or CI Failed. Nothing changes if
-  # the head moved or Dev Active was added back meanwhile.
+  # run isn't done yet: Awaiting CI (see the last case below). If it is:
+  # Ready for QA or CI Failed. Nothing changes if the head moved or Dev Active
+  # was added back meanwhile.
   on-unlabel:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
