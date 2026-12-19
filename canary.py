@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.1.0"
+VERSION = 
 
 # Each number is where a marker word ends: the count of characters up to and
 # including its last letter. A client that keeps the first L characters shows
