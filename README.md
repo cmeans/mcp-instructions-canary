@@ -95,7 +95,10 @@ The `canimcp` line is the status for the `instructions.delivered` row: `yes`, `p
 
 - `yes`: every marker word reached the model.
 - `partial`: the description was cut.
-- Not seen: nothing to report yet. Loading on demand isn't a cut, so it goes in the report's notes and doesn't make a client `partial`.
+- `no`: the model loaded the tool and saw the control word, but none of the description's words.
+- Not loaded: nothing to report yet. Load it as [below](#descriptions-loaded-on-demand) first.
+
+Loading on demand isn't a cut, so it goes in the report's notes and doesn't make a client `partial`. If a client can load descriptions both ways and the results differ, report the status of its default and say in the notes which way cuts. Claude Code is one: its default is tool search, not the `--tools ""` setup above.
 
 ### Descriptions loaded on demand
 
@@ -113,7 +116,14 @@ claude -p "$(cat load-prompt.txt)" --setting-sources project \
   --output-format stream-json --verbose > transcript.jsonl
 ```
 
-`--setting-sources project` leaves your own settings and hooks out. The model's reply is the `result` field of the transcript's last line. The file tools are on here, so check the transcript's `tool_use` entries: `ToolSearch` should be the only tool the model used. If it read a file, it could have found the answer key, so start a new run.
+`--setting-sources project` leaves your own settings and hooks out. Then take the model's reply out of the transcript and list the tools it used (this needs [jq](https://jqlang.org)):
+
+```sh
+tail -n 1 transcript.jsonl | jq -r .result > answer.txt
+jq -r 'select(.type == "assistant") | .message.content[] | select(.type == "tool_use") | .name' transcript.jsonl
+```
+
+Grade `answer.txt`, not the transcript. The file tools are on here, so `ToolSearch` should be the only tool listed: a model that read a file could have found the answer key, so start a new run if it did.
 
 ## Send the result to canimcp
 
@@ -128,7 +138,7 @@ Open an issue in this repo first, with the client and its version, the platform,
 - **Notes:** the limit, if there's a cut (`grade`'s `notes:` line has it for the instructions), plus:
   - the protocol revision from the handshake line, and how many servers the client had configured;
   - for `yes`, the length tested (33,000 characters of instructions, 10,240 of tool description);
-  - for `tools.descriptions`, whether the client loads descriptions on demand and, if it can do both, which way cuts;
+  - for `tools.descriptions`, whether the client loads descriptions on demand and, if it can load them both ways, which way cuts;
   - the surface you tested (app, chat or agent mode, local or remote server), since one client id can cover several and they may differ. canimcp asks for this especially with `no`.
 - **Source URL:** the issue.
 - **Version tested:** the version a user sees (the app's own version, when it differs from the handshake's).
